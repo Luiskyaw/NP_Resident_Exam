@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>住院醫師／專科護理師教案測驗｜考生端</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- 頂部狀態列（支援後台切換置左 / 置中 / 橫幅位置） -->
+  <header id="student-topbar" class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🩺</span>
+        <div>
+          <h1 id="topbar-title">住院醫師／專科護理師教案測驗</h1>
+          <div class="brand-sub-row">
+            <small id="topbar-student-info">臨床教案線上測驗系統</small>
+            <span id="topbar-instructor-pill" class="instructor-pill hidden"></span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span id="topbar-live-review-badge" class="badge badge-live hidden">📡 同步解答中</span>
+        <div id="timer-container" class="hidden">
+          <div id="timer-pill" class="timer-pill">
+            <span>⏱ 剩餘</span>
+            <span id="timer-display">--:--</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container-narrow">
+    <!-- 醒目頁首教案橫幅（當後台選擇「頁首置中醒目橫幅」時自動顯示） -->
+    <div id="hero-title-banner" class="hero-title-banner hidden">
+      <span id="hero-system-tag" class="hero-system-tag">住院醫師／專科護理師教案測驗</span>
+      <h2 id="hero-exam-title">當月臨床教案測驗</h2>
+      <div id="hero-instructor-wrap" class="hidden">
+        <span id="hero-instructor-text" class="hero-instructor"></span>
+      </div>
+    </div>
+
+    <!-- 系統尚未設定提示 -->
+    <section id="view-setup-error" class="card center-card hidden">
+      <div class="center-icon">⚙️</div>
+      <h2>系統尚未完成連線設定</h2>
+      <p class="card-subtitle">請管理老師依 <code>SETUP_GUIDE.md</code> 步驟完成 Firebase 設定。</p>
+    </section>
+
+    <!-- 載入中 -->
+    <section id="view-loading" class="card center-card">
+      <div class="center-icon">⏳</div>
+      <h2>正在連線至教案考場...</h2>
+      <p class="card-subtitle" id="loading-status">請稍候，正在驗證考場狀態</p>
+    </section>
+
+    <!-- 考場尚未開放 -->
+    <section id="view-not-open" class="card center-card hidden">
+      <div class="center-icon">🔒</div>
+      <h2 id="not-open-title">測驗尚未開放</h2>
+      <p class="card-subtitle" id="not-open-desc">授課老師正在準備教案考卷，開放後畫面將自動更新，無需重新整理。</p>
+    </section>
+
+    <!-- 考生身分選擇（掃 QR Code 後第一頁） -->
+    <section id="view-checkin" class="card hidden">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" id="checkin-exam-title">住院醫師／專科護理師教案測驗</h2>
+          <p class="card-subtitle" id="checkin-instructor-subtitle">請先選擇您的員編／學號與姓名完成入場報到</p>
+        </div>
+        <span class="badge badge-info" id="checkin-duration-badge">限時 50 分鐘</span>
+      </div>
+
+      <div id="checkin-error" class="alert alert-danger hidden"></div>
+
+      <div class="alert alert-warning">
+        <strong>📋 測驗須知與防作弊提醒：</strong>
+        <ul style="margin: 6px 0 0 18px; padding: 0;">
+          <li>建議先開啟手機<strong>「勿擾模式」</strong>，避免值班訊息或通知干擾作答。</li>
+          <li>題目若附有 <strong>EKG 心電圖、CXR 胸部 X 光或臨床照片</strong>，可直接點擊圖片<strong>放大至 300% 判讀細節</strong>（放大圖片不會觸發離頁警告）。</li>
+          <li>測驗期間<strong>請勿切換分頁、跳出瀏覽器或縮小畫面</strong>，系統會即時記錄離頁次數與秒數並通報老師控制台。</li>
+          <li>每位學員限綁定單一裝置作答；測驗結束後老師可由後台同步啟動<strong>「測驗後解答系統」</strong>逐題講解。</li>
+        </ul>
+      </div>
+
+      <form id="checkin-form">
+        <div class="form-group">
+          <label class="form-label" for="student-select">請選擇員編／學號與姓名</label>
+          <select id="student-select" class="select" required>
+            <option value="">-- 請點此選擇您的員編／學號與姓名 --</option>
+          </select>
+        </div>
+
+        <button type="submit" id="btn-checkin" class="btn btn-primary btn-lg btn-block">
+          確認身分並進入考場
+        </button>
+      </form>
+    </section>
+
+    <!-- 等待老師按「開始考試」畫面 -->
+    <section id="view-waiting" class="card center-card hidden">
+      <div class="center-icon">🪪</div>
+      <h2>報到成功，請等待開考</h2>
+      <p style="font-size: 1.05rem; margin: 8px 0;">
+        應考學員：<strong id="waiting-student-label"></strong>
+      </p>
+      <div class="alert alert-info" style="text-align: left; margin-top: 16px;">
+        <strong>等待授課老師按下「開始考試」中...</strong><br />
+        開考後本畫面會<strong>自動跳轉至考卷</strong>並啟動倒數計時，請保持螢幕開啟，不要關閉此分頁。
+      </div>
+      <p class="card-subtitle" id="waiting-exam-meta"></p>
+    </section>
+
+    <!-- 作答畫面 -->
+    <section id="view-exam" class="hidden">
+      <!-- 離頁警示橫幅（若有紀錄時顯示） -->
+      <div id="exam-blur-banner" class="alert alert-danger hidden">
+        ⚠️ 系統已記錄您離開作答畫面 <strong id="banner-blur-count">0</strong> 次（累計 <strong id="banner-blur-secs">0</strong> 秒），並已同步通報監考老師。
+      </div>
+
+      <!-- 作答進度與題號快速導覽 -->
+      <div class="card">
+        <div class="exam-status-strip">
+          <div>
+            <strong>作答進度：</strong>
+            <span id="progress-text">0 / 0 題已填答</span>
+          </div>
+          <div id="inline-timer-pill" class="inline-timer-pill">
+            <span>⏱ 剩餘時間</span>
+            <strong id="inline-timer-display">--:--</strong>
+          </div>
+          <span class="badge badge-neutral" id="autosave-status">自動暫存就緒</span>
+        </div>
+        <div id="question-nav" class="q-nav-grid"></div>
+      </div>
+
+      <!-- 題目渲染區 -->
+      <div id="questions-container"></div>
+
+      <!-- 單題模式翻頁列 -->
+      <div id="single-nav-controls" class="row hidden" style="margin-bottom: 16px;">
+        <button type="button" id="btn-prev-q" class="btn btn-secondary col">← 上一題</button>
+        <button type="button" id="btn-next-q" class="btn btn-primary col">下一題 →</button>
+      </div>
+
+      <!-- 交卷區塊 -->
+      <div class="card" style="text-align: center;">
+        <div id="submit-error" class="alert alert-danger hidden" style="text-align: left;"></div>
+        <p class="card-subtitle" style="margin-bottom: 14px;">
+          請確認所有選擇題與問答題皆已完成，交卷後將無法修改。
+        </p>
+        <button type="button" id="btn-submit-exam" class="btn btn-success btn-lg btn-block" style="touch-action: manipulation;">
+          確認交卷
+        </button>
+      </div>
+    </section>
+
+    <!-- 測驗後同步解答系統畫面（老師在後台啟動同步解答時，所有考生畫面即時連動顯示） -->
+    <section id="view-live-review" class="hidden">
+      <div class="live-review-hero">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="badge badge-live">📡 即時同步解答</span>
+            <strong id="live-review-mode-title" style="font-size:1.05rem;">授課老師正在同步講解考題與詳解</strong>
+          </div>
+          <div id="live-review-subtitle" style="font-size:0.86rem; opacity:0.92; margin-top:4px;">
+            當老師切換題號或公佈解答時，您的畫面會自動同步更新
+          </div>
+        </div>
+        <button type="button" id="btn-switch-to-my-score" class="btn btn-secondary btn-sm hidden">
+          📊 查看我的個人成績
+        </button>
+      </div>
+
+      <div id="live-review-questions-wrap"></div>
+    </section>
+
+    <!-- 交卷完成結束畫面 -->
+    <section id="view-finished" class="card center-card hidden" style="max-width: 740px;">
+      <div class="center-icon">✅</div>
+      <h2>已完成作答並成功交卷</h2>
+      <p style="font-size: 1.05rem; margin: 10px 0;">
+        應考學員：<strong id="finished-student-label"></strong>
+      </p>
+      <p class="card-subtitle" id="finished-time-label"></p>
+
+      <!-- 若老師正在同步解答，提供一鍵返回同步解答講台按鈕 -->
+      <div id="finished-return-live-review-box" class="alert alert-info hidden" style="margin-top: 16px; text-align: left;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+          <div>
+            <strong>📡 老師目前正在進行「測驗後同步解答」講解！</strong><br />
+            <small>點擊右側按鈕即可即時跟隨老師目前的講解題目與臨床詳解。</small>
+          </div>
+          <button type="button" id="btn-return-live-review" class="btn btn-accent btn-sm">
+            📖 進入同步解答畫面
+          </button>
+        </div>
+      </div>
+
+      <!-- 老師不開放看分數時的提示 -->
+      <div id="finished-hidden-score-notice" class="alert alert-success hidden" style="margin-top: 18px; text-align: left;">
+        您的答案已安全送出至系統。依本次測驗規定，<strong>本畫面暫不公開個人成績與標準答案</strong>；待老師啟動「測驗後同步解答」時，本畫面將自動顯示老師講解的題目與詳解。
+      </div>
+
+      <!-- 考生自由選擇要不要看分數 -->
+      <div id="finished-score-choice" class="hidden" style="margin-top: 20px; text-align: left;">
+        <div class="alert alert-info" style="margin-bottom: 14px;">
+          <strong>您的答案已安全送出！</strong><br />
+          您可以自由選擇是否立即查看本次成績與錯題詳解；待老師啟動「測驗後同步解答」時，畫面也會自動同步顯示講解內容。
+        </div>
+        <div class="row">
+          <button type="button" id="btn-view-my-score" class="btn btn-primary btn-lg col">
+            📊 我要查看本次分數
+          </button>
+          <button type="button" id="btn-skip-my-score" class="btn btn-secondary btn-lg col">
+            暫不看分數，等待講解
+          </button>
+        </div>
+      </div>
+
+      <!-- 選擇不看分數後的確認提示 -->
+      <div id="finished-skipped-notice" class="alert alert-success hidden" style="margin-top: 18px; text-align: left;">
+        好的，已為您保持隱藏個人成績。請保持頁面開啟，老師啟動同步解答時本畫面將自動同步顯示。
+        <div style="margin-top: 10px;">
+          <button type="button" id="btn-reopen-score-choice" class="btn btn-secondary btn-sm">改為查看分數</button>
+        </div>
+      </div>
+
+      <!-- 成績與錯題查詢面板 -->
+      <div id="finished-score-panel" class="hidden" style="margin-top: 20px; text-align: left;">
+        <div id="finished-score-loading" class="alert alert-info">
+          ⏳ 系統正在結算您的成績，請稍候幾秒鐘（畫面將自動顯示）...
+        </div>
+
+        <div id="finished-score-content" class="hidden">
+          <div class="score-hero-box">
+            <div class="score-hero-label">本次教案測驗總分</div>
+            <div class="score-hero-value">
+              <span id="my-total-score">0</span>
+              <small>/ <span id="my-total-max">100</span> 分</small>
+            </div>
+            <div class="score-hero-meta" id="my-score-breakdown"></div>
+          </div>
+
+          <div id="finished-wrong-actions" style="margin-top: 14px;">
+            <button type="button" id="btn-toggle-wrong-list" class="btn btn-warning btn-block hidden">
+              🔍 查詢錯題、正解與臨床詳解
+            </button>
+            <div id="finished-perfect-banner" class="alert alert-success hidden" style="margin-bottom: 0;">
+              🎉 太棒了！本次教案測驗所有題目皆拿滿分，沒有錯題！
+            </div>
+          </div>
+
+          <div id="finished-wrong-list" class="hidden" style="margin-top: 16px;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 臨床影像高倍率放大判讀 Lightbox Modal -->
+  <div id="modal-image-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-toolbar">
+      <div>
+        <span id="lightbox-tag" class="clinical-media-tag">臨床影像</span>
+        <strong id="lightbox-title" style="margin-left:8px; font-size:0.95rem;">EKG / CXR 放大檢視</strong>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1">100%</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1.5">150%</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="2.2">220%</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="3">300%</button>
+        <button type="button" id="btn-close-lightbox" class="btn btn-danger btn-sm">✕ 關閉檢視</button>
+      </div>
+    </div>
+    <div id="lightbox-viewport" class="lightbox-viewport">
+      <img id="lightbox-img" src="" alt="臨床醫學影像放大檢視" style="width: 92%; max-width: 1100px;" />
+    </div>
+  </div>
+
+  <!-- 離開畫面警告 Modal -->
+  <div id="modal-blur-warning" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box" style="max-width: 460px; text-align: center;">
+      <div style="font-size: 48px; margin-bottom: 8px;">🚨</div>
+      <h3 style="margin: 0 0 10px; color: var(--danger);">偵測到離開測驗畫面</h3>
+      <p id="blur-warning-message" style="margin: 0 0 18px; font-size: 0.96rem;"></p>
+      <button type="button" id="btn-close-blur-modal" class="btn btn-danger btn-block">
+        我知道了，返回專心作答
+      </button>
+    </div>
+  </div>
+
+  <!-- 交卷確認 Modal -->
+  <div id="modal-submit-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 style="margin: 0;">確認送出考卷？</h3>
+      </div>
+      <p id="submit-confirm-message" style="margin: 0 0 18px;"></p>
+      <div class="row">
+        <button type="button" id="btn-cancel-submit" class="btn btn-secondary col">返回檢查</button>
+        <button type="button" id="btn-confirm-submit" class="btn btn-success col">確定交卷</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/student.js"></script>
+</body>
+</html>

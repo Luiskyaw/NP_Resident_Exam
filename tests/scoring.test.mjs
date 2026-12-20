@@ -1,0 +1,261 @@
+/**
+ * 自動化單元測試：驗證計分引擎、關鍵字同義詞比例計分、確定性洗牌、臨床影像輕量化與測驗後同步解答 Payload
+ * 執行方式：node --test tests/scoring.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeForMatch,
+  gradeEssayQuestion,
+  gradeMcqQuestion,
+  gradeFullSubmission,
+  seededShuffle,
+  selectQuestionsForStudent,
+  parseRosterText,
+  buildStudentResultPayload,
+  computeQuestionStatistics,
+  sanitizeQuestionImagesMeta,
+  buildLiveReviewPayload
+} from "../js/scoring.js";
+
+test("normalizeForMatch 正確處理全半形、大小寫與標點空白", () => {
+  assert.equal(normalizeForMatch("ＡＢＣ　123，高血壓！"), "abc123高血壓");
+  assert.equal(normalizeForMatch("  Blood-Pressure (BP) "), "bloodpressurebp");
+});
+
+test("gradeMcqQuestion 選擇題單題計分", () => {
+  const right = gradeMcqQuestion("b", "B", 4);
+  assert.equal(right.isCorrect, true);
+  assert.equal(right.autoScore, 4);
+
+  const wrong = gradeMcqQuestion("A", "B", 4);
+  assert.equal(wrong.isCorrect, false);
+  assert.equal(wrong.autoScore, 0);
+
+  const blank = gradeMcqQuestion("", "B", 4);
+  assert.equal(blank.isCorrect, false);
+  assert.equal(blank.autoScore, 0);
+});
+
+test("gradeEssayQuestion 問答題依關鍵字命中比例計分且支援同義詞", () => {
+  const keywords = ["液體復甦/輸液治療", "廣效性抗生素/抗生素", "乳酸/Lactate"];
+
+  const res2 = gradeEssayQuestion("應立即給予輸液治療，並檢測血中 lactate 濃度。", keywords, 6, "round1");
+  assert.equal(res2.hitCount, 2);
+  assert.equal(res2.totalKeywords, 3);
+  assert.equal(res2.autoScore, 4);
+  assert.deepEqual(res2.missedKeywords, ["廣效性抗生素/抗生素"]);
+
+  const res3 = gradeEssayQuestion("給與液體復甦、早期抗生素與追蹤乳酸數值", keywords, 6, "round1");
+  assert.equal(res3.autoScore, 6);
+
+  const res0 = gradeEssayQuestion("", keywords, 6, "round1");
+  assert.equal(res0.autoScore, 0);
+});
+
+test("gradeEssayQuestion 進位模式 round1 / round0 / round2", () => {
+  const keywords = ["K1", "K2", "K3", "K4", "K5", "K6", "K7"];
+  assert.equal(gradeEssayQuestion("K1 K2", keywords, 6, "round1").autoScore, 1.7);
+  assert.equal(gradeEssayQuestion("K1 K2", keywords, 6, "round0").autoScore, 2);
+  assert.equal(gradeEssayQuestion("K1 K2", keywords, 6, "round2").autoScore, 1.71);
+});
+
+test("gradeFullSubmission 完整批改與老師手動覆核", () => {
+  const items = {};
+  const answers = {};
+  for (let i = 1; i <= 22; i++) {
+    items[`q_${i}`] = { type: "mcq", correctKey: "A", points: 4 };
+    answers[`q_${i}`] = i <= 20 ? "A" : "C";
+  }
+  items.q_23 = { type: "essay", keywords: ["高血壓/HTN", "低血鉀", "心電圖/EKG"], points: 6, rounding: "round1" };
+  items.q_24 = { type: "essay", keywords: ["無菌技術", "手部衛生"], points: 6, rounding: "round1" };
+
+  answers.q_23 = "需注意 HTN 與 EKG 變化";
+  answers.q_24 = "落實無菌技術與手部衛生";
+
+  const res = gradeFullSubmission({ answers }, { items });
+  assert.equal(res.mcqMax, 88);
+  assert.equal(res.essayMax, 12);
+  assert.equal(res.totalMax, 100);
+  assert.equal(res.mcqCorrectCount, 20);
+  assert.equal(res.mcqScore, 80);
+  assert.equal(res.essayScore, 10);
+  assert.equal(res.totalScore, 90);
+
+  const overridden = gradeFullSubmission({ answers }, { items }, { q_23: 5.5 });
+  assert.equal(overridden.essayAutoScore, 10);
+  assert.equal(overridden.essayScore, 11.5);
+  assert.equal(overridden.totalScore, 91.5);
+});
+
+test("seededShuffle 同員編順序一致、不同員編順序不同", () => {
+  const qs = Array.from({ length: 22 }, (_, i) => `q_${i + 1}`);
+  const s1a = seededShuffle(qs, "R101");
+  const s1b = seededShuffle(qs, "R101");
+  const s2 = seededShuffle(qs, "NP201");
+
+  assert.deepEqual(s1a, s1b);
+  assert.notDeepEqual(s1a, s2);
+  assert.equal(s1a.length, 22);
+});
+
+test("parseRosterText 支援住院醫師 R / 專科護理師 NP 員編姓名格式", () => {
+  const raw = `
+    R101 王大明
+    NP201,陳美華
+    R202\t林佳穎
+    NP203 - 張雅婷
+    R101 重複員編應忽略
+  `;
+  const list = parseRosterText(raw);
+  assert.equal(list.length, 4);
+  assert.deepEqual(list[0], { id: "R101", name: "王大明" });
+  assert.deepEqual(list[1], { id: "NP201", name: "陳美華" });
+});
+
+test("sanitizeQuestionImagesMeta 自動剝除大型 dataUrl 僅保留輕量 mediaId 與 EKG/CXR 標籤", () => {
+  const rawImages = [
+    {
+      mediaId: "media_ekg_1",
+      label: "12-Lead ECG Inferior STEMI",
+      tag: "EKG 心電圖",
+      dataUrl: "data:image/jpeg;base64,VERY_LARGE_BASE64_PAYLOAD_SHOULD_NOT_BE_IN_PAPER_DOC"
+    }
+  ];
+  const clean = sanitizeQuestionImagesMeta(rawImages);
+  assert.equal(clean.length, 1);
+  assert.deepEqual(clean[0], {
+    mediaId: "media_ekg_1",
+    label: "12-Lead ECG Inferior STEMI",
+    tag: "EKG 心電圖"
+  });
+  assert.equal("dataUrl" in clean[0], false);
+});
+
+test("buildStudentResultPayload 保留錯題詳解 explanation 與臨床影像輕量參考", () => {
+  const assigned = [
+    {
+      id: "q_1",
+      displayNumber: 1,
+      type: "mcq",
+      stem: "下壁心肌梗塞 EKG 處置",
+      images: [{ mediaId: "media_ekg_1", label: "Lead II/III/aVF", tag: "EKG 心電圖", dataUrl: "data:..." }],
+      options: [
+        { key: "A", text: "立即給予 NTG" },
+        { key: "B", text: "加做 V4R 並啟動 Primary PCI" }
+      ],
+      points: 4
+    }
+  ];
+  const answerKey = {
+    items: {
+      q_1: {
+        type: "mcq",
+        correctKey: "B",
+        explanation: "下壁 STEMI 合併低血壓須排除右心室梗塞，禁用 NTG。",
+        points: 4
+      }
+    }
+  };
+  const sub = {
+    ownerUid: "uid_r101",
+    studentId: "R101",
+    studentName: "王大明",
+    answers: { q_1: "A" }
+  };
+  const grade = gradeFullSubmission(sub, answerKey, {}, ["q_1"]);
+  const result = buildStudentResultPayload(sub, grade, assigned, answerKey, { includeWrongAnswers: true });
+
+  assert.equal(result.wrongItems.length, 1);
+  assert.equal(result.wrongItems[0].correctKey, "B");
+  assert.equal(result.wrongItems[0].explanation, "下壁 STEMI 合併低血壓須排除右心室梗塞，禁用 NTG。");
+  assert.equal(result.wrongItems[0].images.length, 1);
+  assert.equal("dataUrl" in result.wrongItems[0].images[0], false);
+});
+
+test("buildLiveReviewPayload 測驗後同步解答系統：關閉時零資料、未公佈前不洩題、公佈後同步詳解與全卷模式", () => {
+  const pool = [
+    {
+      id: "q_1",
+      type: "mcq",
+      stem: "EKG 判讀題",
+      points: 4,
+      images: [{ mediaId: "m_ekg", label: "EKG 1", tag: "EKG 心電圖", dataUrl: "data:image/png;base64,AAA" }],
+      options: [
+        { key: "A", text: "Atrial fibrillation" },
+        { key: "B", text: "Inferior STEMI" }
+      ]
+    },
+    {
+      id: "q_2",
+      type: "essay",
+      stem: "Septic shock Hour-1 Bundle",
+      points: 6,
+      images: []
+    }
+  ];
+  const answerKey = {
+    items: {
+      q_1: {
+        type: "mcq",
+        correctKey: "B",
+        explanation: "II, III, aVF ST 段上升為下壁心肌梗塞。",
+        points: 4
+      },
+      q_2: {
+        type: "essay",
+        keywords: ["Lactate", "Blood culture", "Norepinephrine"],
+        referenceAnswer: "測 Lactate、抽血培、給廣效抗生素、30mL/kg 輸液與 Norepinephrine",
+        explanation: "首選升壓劑為 Norepinephrine。",
+        points: 6
+      }
+    }
+  };
+
+  // 1. 關閉狀態：嚴格不帶任何題目或答案
+  const off = buildLiveReviewPayload({ active: false, poolQuestions: pool, answerKey });
+  assert.equal(off.active, false);
+  assert.equal(off.currentQuestion, null);
+  assert.equal(off.allQuestions.length, 0);
+
+  // 2. 單題同步但老師暫時隱藏答案（revealAnswer = false）：只給題幹與圖片 mediaId，絕不洩漏 correctKey / explanation
+  const hiddenAns = buildLiveReviewPayload({
+    active: true,
+    mode: "single",
+    currentIndex: 0,
+    revealAnswer: false,
+    poolQuestions: pool,
+    answerKey
+  });
+  assert.equal(hiddenAns.active, true);
+  assert.equal(hiddenAns.currentQuestion.revealed, false);
+  assert.equal(hiddenAns.currentQuestion.correctKey, "");
+  assert.equal(hiddenAns.currentQuestion.explanation, "");
+  assert.equal(hiddenAns.currentQuestion.images[0].mediaId, "m_ekg");
+  assert.equal("dataUrl" in hiddenAns.currentQuestion.images[0], false);
+
+  // 3. 單題同步且公佈答案與詳解（revealAnswer = true）
+  const revealed = buildLiveReviewPayload({
+    active: true,
+    mode: "single",
+    currentIndex: 0,
+    revealAnswer: true,
+    poolQuestions: pool,
+    answerKey
+  });
+  assert.equal(revealed.currentQuestion.revealed, true);
+  assert.equal(revealed.currentQuestion.correctKey, "B");
+  assert.equal(revealed.currentQuestion.explanation, "II, III, aVF ST 段上升為下壁心肌梗塞。");
+
+  // 4. 開放全卷解答模式（mode = "all"）
+  const allOpen = buildLiveReviewPayload({
+    active: true,
+    mode: "all",
+    currentIndex: 1,
+    poolQuestions: pool,
+    answerKey
+  });
+  assert.equal(allOpen.mode, "all");
+  assert.equal(allOpen.allQuestions.length, 2);
+  assert.equal(allOpen.allQuestions[1].referenceAnswer.includes("Norepinephrine"), true);
+});
