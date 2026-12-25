@@ -47,6 +47,7 @@ export const COLLECTIONS = {
   LECTURER_GATE_DOC: ["exam_secret", "lecturer_gate"],
   LECTURER_AUTH: "lecturer_auth",
   EXAM_MEDIA: "exam_media",
+  ARCHIVES: "exam_archives",
   SUBMISSIONS: "submissions",
   GRADES: "grades",
   STUDENT_RESULTS: "student_results"

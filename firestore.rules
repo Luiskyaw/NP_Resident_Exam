@@ -144,6 +144,20 @@ rules_version = '2';
 //   - startedExamAt: timestamp (optional, immutable once set)
 //   - lastBlurAt: timestamp (optional)
 //
+// Collection: exam_archives
+// Document ID: {archiveId} (teacher ONLY; monthly archived exam snapshots & analytics)
+// Fields:
+//   - archiveId: string (required, matches doc ID, 1..80 chars)
+//   - monthKey: string (required, 1..20 chars)
+//   - systemTitle: string (required, max 200 chars)
+//   - title: string (required, max 200 chars)
+//   - instructorName: string (required, max 120 chars)
+//   - summary: map (required, max 20 entries)
+//   - questions: list (required, max 500 items)
+//   - grades: list (required, max 500 items)
+//   - questionStats: list (required, max 500 items)
+//   - archivedAt: timestamp (required)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -682,6 +696,55 @@ service cloud.firestore {
         );
     }
 
+    function isValidExamArchive(data, archiveId) {
+      return hasOnlyAllowedFields([
+          'archiveId',
+          'monthKey',
+          'systemTitle',
+          'title',
+          'instructorName',
+          'summary',
+          'questions',
+          'grades',
+          'questionStats',
+          'archivedAt'
+        ]) &&
+        hasRequiredFields([
+          'archiveId',
+          'monthKey',
+          'systemTitle',
+          'title',
+          'instructorName',
+          'summary',
+          'questions',
+          'grades',
+          'questionStats',
+          'archivedAt'
+        ]) &&
+        data.archiveId is string &&
+        data.archiveId == archiveId &&
+        data.archiveId.size() >= 1 &&
+        data.archiveId.size() <= 80 &&
+        data.monthKey is string &&
+        data.monthKey.size() >= 1 &&
+        data.monthKey.size() <= 20 &&
+        data.systemTitle is string &&
+        data.systemTitle.size() <= 200 &&
+        data.title is string &&
+        data.title.size() <= 200 &&
+        data.instructorName is string &&
+        data.instructorName.size() <= 120 &&
+        data.summary is map &&
+        data.summary.size() <= 20 &&
+        data.questions is list &&
+        data.questions.size() <= 500 &&
+        data.grades is list &&
+        data.grades.size() <= 500 &&
+        data.questionStats is list &&
+        data.questionStats.size() <= 500 &&
+        data.archivedAt is timestamp;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -790,6 +853,12 @@ service cloud.firestore {
 
       // Only teachers can delete submissions (to unlock a device or reset the exam).
       allow delete: if isTeacher();
+    }
+
+    // 6. Monthly exam archives & analytics snapshots (Teacher ONLY)
+    match /exam_archives/{archiveId} {
+      allow read, delete: if isTeacher();
+      allow create, update: if isTeacher() && isValidExamArchive(request.resource.data, archiveId);
     }
 
     // ===============================================================

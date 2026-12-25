@@ -710,3 +710,125 @@ export function buildLiveReviewPayload({
     allQuestions: []
   };
 }
+
+/**
+ * 組裝「📚 歷史月份考題與成績」封存文件（供存入 /exam_archives/{archiveId}）
+ * - 影像僅保留輕量 mediaId 參考（避免超過 Firestore 1MB 單文件上限，回查與匯出 PDF 時自動由 exam_media 載入原圖）
+ */
+export function buildMonthlyArchivePayload({
+  archiveId,
+  monthKey,
+  exam = {},
+  poolQuestions = [],
+  answerKey = { items: {} },
+  submissions = {},
+  grades = {},
+  getAssignedIdsFn = null,
+  formatTimeFn = (ts) => String(ts || "")
+} = {}) {
+  const safeMonth = String(monthKey || new Date().toISOString().slice(0, 7)).trim().slice(0, 20);
+  const safeId = String(archiveId || `arc_${safeMonth}_${Date.now()}`).replace(/[^A-Za-z0-9_\-]/g, "_").slice(0, 80);
+  const keyItems = answerKey?.items || {};
+  const roster = Array.isArray(exam?.roster) ? exam.roster : [];
+
+  const archivedQuestions = (Array.isArray(poolQuestions) ? poolQuestions : []).slice(0, 500).map((q, idx) => {
+    const spec = keyItems[q.id] || {};
+    const isMcq = q.type === "mcq";
+    return {
+      id: String(q.id || `q_${idx + 1}`),
+      index: idx + 1,
+      type: isMcq ? "mcq" : "essay",
+      stem: String(q.stem || ""),
+      points: Number(q.points ?? spec.points ?? 0),
+      options: isMcq
+        ? (Array.isArray(q.options) ? q.options : []).map((o) => ({
+            key: String(o.key || ""),
+            text: String(o.text || "")
+          }))
+        : [],
+      images: sanitizeQuestionImagesMeta(q.images),
+      correctKey: isMcq ? String(spec.correctKey || q.correctKey || "").trim().toUpperCase() : "",
+      keywords: !isMcq
+        ? (Array.isArray(spec.keywords) ? spec.keywords : Array.isArray(q.keywords) ? q.keywords : []).map((k) => String(k))
+        : [],
+      referenceAnswer: !isMcq ? String(spec.referenceAnswer || q.referenceAnswer || "").trim() : "",
+      explanation: String(spec.explanation || q.explanation || "").trim()
+    };
+  });
+
+  const archivedGrades = roster.slice(0, 500).map((student) => {
+    const sub = submissions?.[student.id] || null;
+    const savedGrade = grades?.[student.id] || null;
+    const assignedIds = sub && typeof getAssignedIdsFn === "function" ? getAssignedIdsFn(student.id) : null;
+    const computed =
+      savedGrade ||
+      (sub && Object.keys(keyItems).length > 0 ? gradeFullSubmission(sub, answerKey, {}, assignedIds) : null);
+
+    return {
+      studentId: String(student.id || ""),
+      studentName: String(student.name || ""),
+      status: sub?.status === "submitted" ? "submitted" : sub ? "in_progress" : "absent",
+      mcqScore: computed ? Number(computed.mcqScore || 0) : 0,
+      mcqMax: computed ? Number(computed.mcqMax || 0) : 0,
+      mcqCorrectCount: computed ? Math.trunc(Number(computed.mcqCorrectCount || 0)) : 0,
+      mcqTotalCount: computed ? Math.trunc(Number(computed.mcqTotalCount || 0)) : 0,
+      essayScore: computed ? Number(computed.essayScore || 0) : 0,
+      essayMax: computed ? Number(computed.essayMax || 0) : 0,
+      totalScore: computed ? Number(computed.totalScore || 0) : 0,
+      totalMax: computed ? Number(computed.totalMax || 0) : 0,
+      blurCount: sub ? Math.trunc(Number(sub.blurCount || 0)) : 0,
+      blurTotalSeconds: sub ? Math.trunc(Number(sub.blurTotalSeconds || 0)) : 0,
+      submittedAtText: sub?.submittedAt ? String(formatTimeFn(sub.submittedAt)) : ""
+    };
+  });
+
+  const submittedScores = archivedGrades.filter((g) => g.status === "submitted").map((g) => g.totalScore);
+  const submittedCount = submittedScores.length;
+  const avgScore =
+    submittedCount > 0 ? Math.round((submittedScores.reduce((a, b) => a + b, 0) / submittedCount) * 10) / 10 : 0;
+  const maxScore = submittedCount > 0 ? Math.max(...submittedScores) : 0;
+  const minScore = submittedCount > 0 ? Math.min(...submittedScores) : 0;
+  const passCount = submittedScores.filter((s) => s >= 60).length;
+
+  const statsResult = computeQuestionStatistics(poolQuestions, answerKey, submissions, grades, getAssignedIdsFn);
+  const archivedStats = (statsResult.questions || []).slice(0, 500).map((s) => ({
+    id: String(s.id || ""),
+    index: Math.trunc(Number(s.index || 0)),
+    type: s.type === "essay" ? "essay" : "mcq",
+    stem: String(s.stem || ""),
+    points: Number(s.points || 0),
+    correctKey: String(s.correctKey || ""),
+    assignedCount: Math.trunc(Number(s.assignedCount || 0)),
+    correctCount: Math.trunc(Number(s.correctCount || 0)),
+    wrongCount: Math.trunc(Number(s.wrongCount || 0)),
+    correctRate: Number(s.correctRate || 0),
+    wrongRate: Number(s.wrongRate || 0),
+    avgScore: Number(s.avgScore || 0),
+    optionBreakdown: Array.isArray(s.optionBreakdown) ? s.optionBreakdown : [],
+    keywordBreakdown: Array.isArray(s.keywordBreakdown) ? s.keywordBreakdown : []
+  }));
+
+  const totalPoints = archivedQuestions.reduce((acc, q) => acc + Number(q.points || 0), 0);
+
+  return {
+    archiveId: safeId,
+    monthKey: safeMonth,
+    systemTitle: String(exam?.systemTitle || "住院醫師／專科護理師教案測驗").slice(0, 200),
+    title: String(exam?.title || "臨床教案線上測驗").slice(0, 200),
+    instructorName: String(exam?.instructorName || "").slice(0, 120),
+    summary: {
+      rosterCount: roster.length,
+      submittedCount,
+      avgScore,
+      maxScore,
+      minScore,
+      passCount,
+      questionCount: archivedQuestions.length,
+      totalPoints: Number(exam?.totalPoints || totalPoints || 0),
+      overallAvgCorrectRate: Number(statsResult.overallAvgCorrectRate || 0)
+    },
+    questions: archivedQuestions,
+    grades: archivedGrades,
+    questionStats: archivedStats
+  };
+}

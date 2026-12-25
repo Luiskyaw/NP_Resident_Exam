@@ -15,7 +15,8 @@ import {
   buildStudentResultPayload,
   computeQuestionStatistics,
   sanitizeQuestionImagesMeta,
-  buildLiveReviewPayload
+  buildLiveReviewPayload,
+  buildMonthlyArchivePayload
 } from "../js/scoring.js";
 import {
   makeAnnotationKey,
@@ -299,4 +300,67 @@ test("annotation-canvas 臨床影像畫筆扁平座標（無巢狀陣列）與�
   assert.deepEqual(cleaned[0].pts, [0, 0.5, 1, 0.75]);
   assert.equal(cleaned[0].pts.every((v) => typeof v === "number"), true);
   assert.equal("points" in cleaned[0], false);
+});
+
+test("buildMonthlyArchivePayload 正確封存當月題目、輕量影像參考、詳解、成績與對錯率統計", () => {
+  const exam = {
+    systemTitle: "住院醫師／專科護理師教案測驗",
+    title: "12月份急重症教案",
+    instructorName: "王大明 醫師",
+    totalPoints: 10,
+    roster: [
+      { id: "R101", name: "林醫師" },
+      { id: "NP201", name: "陳專師" }
+    ]
+  };
+  const pool = [
+    {
+      id: "q_1",
+      type: "mcq",
+      stem: "下壁心肌梗塞 EKG 判讀",
+      points: 4,
+      images: [{ mediaId: "m_ekg_1", label: "Lead II", tag: "EKG 心電圖", dataUrl: "data:image/png;base64,HUGE" }],
+      options: [
+        { key: "A", text: "給予 NTG" },
+        { key: "B", text: "加做 V4R 並啟動 PCI" }
+      ]
+    },
+    {
+      id: "q_2",
+      type: "essay",
+      stem: "敗血性休克處置",
+      points: 6,
+      images: []
+    }
+  ];
+  const answerKey = {
+    items: {
+      q_1: { type: "mcq", correctKey: "B", explanation: "下壁合併低血壓禁用 NTG", points: 4 },
+      q_2: { type: "essay", keywords: ["乳酸", "抗生素"], referenceAnswer: "測乳酸與給抗生素", explanation: "Hour-1 bundle", points: 6 }
+    }
+  };
+  const submissions = {
+    R101: { status: "submitted", answers: { q_1: "B", q_2: "測乳酸給抗生素" }, blurCount: 0, blurTotalSeconds: 0, submittedAt: "2026-12-25 14:00" },
+    NP201: { status: "submitted", answers: { q_1: "A", q_2: "測乳酸" }, blurCount: 1, blurTotalSeconds: 5, submittedAt: "2026-12-25 14:02" }
+  };
+
+  const arc = buildMonthlyArchivePayload({
+    archiveId: "arc_2026-12_test",
+    monthKey: "2026-12",
+    exam,
+    poolQuestions: pool,
+    answerKey,
+    submissions,
+    grades: {}
+  });
+
+  assert.equal(arc.monthKey, "2026-12");
+  assert.equal(arc.instructorName, "王大明 醫師");
+  assert.equal(arc.summary.submittedCount, 2);
+  assert.equal(arc.summary.avgScore, 6.5); // (10 + 3) / 2
+  assert.equal(arc.questions.length, 2);
+  assert.equal(arc.questions[0].explanation, "下壁合併低血壓禁用 NTG");
+  assert.equal("dataUrl" in arc.questions[0].images[0], false); // 確保已剝除大型 base64
+  assert.equal(arc.questionStats[0].correctRate, 50);
+  assert.equal(arc.grades.length, 2);
 });

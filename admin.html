@@ -83,6 +83,7 @@
         <button type="button" class="tab-btn" data-tab="roster">👥 學員名單</button>
         <button type="button" class="tab-btn" data-tab="grades">📊 成績總表與複核</button>
         <button type="button" class="tab-btn" data-tab="analytics">📈 題目統計分析</button>
+        <button type="button" class="tab-btn" data-tab="archives">📚 歷史月份考題與成績</button>
       </nav>
 
       <!-- ===================================================
@@ -177,9 +178,14 @@
               <button type="button" id="btn-reset-exam" class="btn btn-secondary btn-sm col">🗑️ 清空作答紀錄</button>
             </div>
 
-            <button type="button" id="btn-quick-go-live-review" class="btn btn-accent btn-block">
-              📖 進入「測驗後同步解答系統」（同步投影與考生手機詳解）
-            </button>
+            <div class="row">
+              <button type="button" id="btn-quick-go-live-review" class="btn btn-accent col">
+                📖 進入「測驗後同步解答」
+              </button>
+              <button type="button" id="btn-archive-current-exam" class="btn btn-success col">
+                📦 封存本次測驗至「歷史月份」
+              </button>
+            </div>
           </div>
 
           <!-- 右側：QR Code -->
@@ -632,6 +638,36 @@
         <div id="analytics-detail-section">
           <div id="analytics-detail-cards"></div>
         </div>
+      </div>
+
+      <!-- ===================================================
+           TAB 7: 歷史月份考題、影像詳解、成績與對錯率封存庫
+      ==================================================== -->
+      <div id="tab-archives" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📚 歷史月份考題與成績封存庫</h2>
+              <p class="card-subtitle">按月份永久保存歷屆老師的教案題目、臨床影像詳解、全體成績與每題對錯率，隨時回查並下載 Excel 或 PDF 完整報告</p>
+            </div>
+            <button type="button" id="btn-archive-from-tab" class="btn btn-success">
+              📦 立即封存本次測驗
+            </button>
+          </div>
+
+          <div class="toolbar-row">
+            <select id="archive-month-filter" class="select" style="width: 185px; padding: 6px 10px; font-size: 0.88rem;">
+              <option value="all">顯示：全部月份</option>
+            </select>
+            <input id="archive-search-input" class="input" type="text" placeholder="搜尋月份、授課老師或教案標題..." style="flex: 1 1 200px; padding: 6px 10px; font-size: 0.88rem;" />
+            <span id="archive-count-badge" class="badge badge-info">共 0 筆封存</span>
+          </div>
+
+          <div id="archives-list-container"></div>
+        </div>
+
+        <!-- 展開檢視單一月份封存詳情 -->
+        <div id="archive-detail-panel" class="hidden"></div>
       </div>
     </section>
   </main>

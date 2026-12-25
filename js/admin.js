@@ -34,7 +34,8 @@ import {
   buildStudentResultPayload,
   computeQuestionStatistics,
   sanitizeQuestionImagesMeta,
-  buildLiveReviewPayload
+  buildLiveReviewPayload,
+  buildMonthlyArchivePayload
 } from "./scoring.js";
 import { parseExamFilesWithGemini } from "./gemini-importer.js";
 import {
@@ -99,6 +100,8 @@ const state = {
   lightboxAnnotatorCleanup: null,
   stageAnnotatorCleanups: [],
   lecturerGate: null,
+  archives: [],
+  activeArchiveId: null,
   unsubscribes: []
 };
 
@@ -147,6 +150,7 @@ const els = {
   btnEndExam: document.getElementById("btn-end-exam"),
   btnResetExam: document.getElementById("btn-reset-exam"),
   btnQuickGoLiveReview: document.getElementById("btn-quick-go-live-review"),
+  btnArchiveCurrentExam: document.getElementById("btn-archive-current-exam"),
   qrcodeCanvas: document.getElementById("qrcode-canvas"),
   studentUrlInput: document.getElementById("student-url-input"),
   btnCopyUrl: document.getElementById("btn-copy-url"),
@@ -244,6 +248,14 @@ const els = {
   analyticsDetailSection: document.getElementById("analytics-detail-section"),
   analyticsDetailCards: document.getElementById("analytics-detail-cards"),
 
+  // Tab 7: 歷史月份封存庫
+  btnArchiveFromTab: document.getElementById("btn-archive-from-tab"),
+  archiveMonthFilter: document.getElementById("archive-month-filter"),
+  archiveSearchInput: document.getElementById("archive-search-input"),
+  archiveCountBadge: document.getElementById("archive-count-badge"),
+  archivesListContainer: document.getElementById("archives-list-container"),
+  archiveDetailPanel: document.getElementById("archive-detail-panel"),
+
   // Lightbox 與 Modals
   modalImageLightbox: document.getElementById("modal-image-lightbox"),
   lightboxTag: document.getElementById("lightbox-tag"),
@@ -312,6 +324,8 @@ function switchTab(targetTabName) {
   });
   if (targetTabName === "review") {
     renderLiveReviewAdminUI();
+  } else if (targetTabName === "archives") {
+    renderArchivesListUI();
   }
 }
 
@@ -778,7 +792,24 @@ function startRealtimeListeners() {
     redrawAdminAnnotationCanvases();
   });
 
-  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades, unsubLecturerGate, unsubAnnotations);
+  // 8. 監聽歷史月份封存庫 exam_archives
+  const unsubArchives = onSnapshot(collection(state.db, COLLECTIONS.ARCHIVES), (snap) => {
+    const list = [];
+    snap.forEach((d) => list.push(d.data()));
+    list.sort((a, b) => {
+      const ta = a.archivedAt?.toMillis ? a.archivedAt.toMillis() : 0;
+      const tb = b.archivedAt?.toMillis ? b.archivedAt.toMillis() : 0;
+      return tb - ta || String(b.monthKey || "").localeCompare(String(a.monthKey || ""));
+    });
+    state.archives = list;
+    renderArchivesListUI();
+    if (state.activeArchiveId) {
+      const found = state.archives.find((x) => x.archiveId === state.activeArchiveId);
+      if (found) renderArchiveDetailPanel(found);
+    }
+  });
+
+  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades, unsubLecturerGate, unsubAnnotations, unsubArchives);
 }
 
 function stopRealtimeListeners() {
@@ -3848,6 +3879,552 @@ function initAnalyticsAndScoreSettingsUI() {
 }
 
 // =========================================================
+// TAB 7 UI：歷史月份考題、影像詳解、成績與對錯率封存庫（含 Excel / PDF 下載）
+// =========================================================
+async function archiveCurrentExamToHistory() {
+  const pool = getReviewPoolQuestions();
+  if (pool.length === 0) {
+    alert("目前雲端尚無考卷題目可供封存，請先建立並儲存考卷！");
+    return;
+  }
+
+  if (state.exam?.status === "active") {
+    const endFirst = confirm("目前測驗仍在進行中！是否要先「結束考試」鎖定交卷後，再封存至歷史月份？\n\n（按確定＝先結束考試並封存；按取消＝中止封存）");
+    if (!endFirst) return;
+    await saveExamMetaPatch({ status: "ended" });
+  }
+
+  const now = new Date();
+  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const inputMonth = prompt(
+    "請輸入或確認本次測驗要歸檔的月份標籤（格式 YYYY-MM，例如 2026-12）：",
+    defaultMonth
+  );
+  if (inputMonth === null) return;
+  const monthKey = inputMonth.trim() || defaultMonth;
+
+  try {
+    const branding = getBrandingFormValues();
+    const examSnapshot = {
+      ...(state.exam || {}),
+      systemTitle: branding.systemTitle,
+      title: branding.title,
+      instructorName: branding.instructorName
+    };
+
+    const payload = buildMonthlyArchivePayload({
+      monthKey,
+      exam: examSnapshot,
+      poolQuestions: pool,
+      answerKey: state.answerKey || { items: {} },
+      submissions: state.submissions,
+      grades: state.grades,
+      getAssignedIdsFn: (sid) => getAssignedQuestionIdsForStudent(sid),
+      formatTimeFn: formatDateTime
+    });
+
+    await setDoc(doc(state.db, COLLECTIONS.ARCHIVES, payload.archiveId), {
+      ...payload,
+      archivedAt: serverTimestamp()
+    });
+
+    state.activeArchiveId = payload.archiveId;
+    switchTab("archives");
+    showToast(`📦 已將「${monthKey}｜${payload.title}」完整封存至歷史月份（含 ${payload.questions.length} 題詳解、${payload.summary.submittedCount} 份成績與對錯率）！`);
+  } catch (err) {
+    console.error("封存歷史月份失敗：", err);
+    showToast(`封存失敗：${err.message}`, "danger");
+  }
+}
+
+function exportArchiveToExcel(arc) {
+  if (!arc) return;
+  const gradeRows = (arc.grades || []).map((g) => ({
+    月份: arc.monthKey,
+    教案名稱: arc.title,
+    授課老師: arc.instructorName || "",
+    員編或學號: g.studentId,
+    姓名: g.studentName,
+    狀態: g.status === "submitted" ? "已交卷" : g.status === "in_progress" ? "作答中" : "未到考",
+    選擇題得分: g.status === "absent" ? "" : g.mcqScore,
+    選擇題答對數: g.status === "absent" ? "" : `${g.mcqCorrectCount}/${g.mcqTotalCount}`,
+    問答題得分: g.status === "absent" ? "" : g.essayScore,
+    總分: g.status === "absent" ? "" : g.totalScore,
+    滿分: g.totalMax || arc.summary?.totalPoints || "",
+    離頁次數: g.blurCount || 0,
+    離頁秒數: g.blurTotalSeconds || 0,
+    交卷時間: g.submittedAtText || ""
+  }));
+
+  const statsRows = (arc.questionStats || []).map((s) => {
+    const detail =
+      s.type === "mcq"
+        ? (s.optionBreakdown || []).map((o) => `${o.key}:${o.count}人(${o.pct}%)`).join(" / ")
+        : (s.keywordBreakdown || []).map((k) => `${k.keyword}:${k.count}人(${k.pct}%)`).join(" / ");
+    return {
+      題號: s.index,
+      題型: s.type === "mcq" ? "選擇題" : "問答題",
+      配分: s.points,
+      題幹: s.stem,
+      正確答案: s.type === "mcq" ? s.correctKey : "關鍵字計分",
+      作答人數: s.assignedCount,
+      答對率: `${s.correctRate}%`,
+      答錯率: `${s.wrongRate}%`,
+      選項或關鍵字分佈: detail
+    };
+  });
+
+  const questionRows = (arc.questions || []).map((q) => ({
+    題號: q.index,
+    題型: q.type === "mcq" ? "選擇題" : "問答題",
+    配分: q.points,
+    題幹: q.stem,
+    選項內容: q.type === "mcq" ? (q.options || []).map((o) => `(${o.key}) ${o.text}`).join(" | ") : "",
+    標準答案或關鍵字: q.type === "mcq" ? q.correctKey : (q.keywords || []).join("；"),
+    問答參考答案: q.referenceAnswer || "",
+    解答內容與臨床解析: q.explanation || "",
+    附臨床影像: (q.images || []).map((im) => `[${im.tag}] ${im.label}`).join("；")
+  }));
+
+  const safeFile = `${arc.monthKey}_${(arc.title || "教案測驗").replace(/[\\/:*?"<>|]/g, "_")}_完整封存報表`;
+
+  if (window.XLSX) {
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(gradeRows.length ? gradeRows : [{ 提示: "無成績資料" }]), "成績總表");
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(statsRows.length ? statsRows : [{ 提示: "無統計資料" }]), "逐題對錯率統計");
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(questionRows.length ? questionRows : [{ 提示: "無題目資料" }]), "考題與解答詳解");
+    window.XLSX.writeFile(wb, `${safeFile}.xlsx`);
+    showToast(`📥 已下載「${arc.monthKey}」完整 Excel 報表（含成績、對錯率統計、題庫詳解 3 個工作表）！`);
+  } else {
+    alert("Excel 匯出套件尚在載入中，請稍候再試。");
+  }
+}
+
+async function exportArchiveToPdf(arc) {
+  if (!arc) return;
+  showToast("⏳ 正在載入本月臨床影像並產生 PDF 完整報告...", "info");
+  await ensureQuestionImagesHydrated(arc.questions || []);
+
+  const s = arc.summary || {};
+  const gradesRowsHtml = (arc.grades || [])
+    .map(
+      (g) => `
+      <tr>
+        <td><strong>${escapeHtml(g.studentId)}</strong></td>
+        <td>${escapeHtml(g.studentName)}</td>
+        <td>${g.status === "submitted" ? "已交卷" : g.status === "in_progress" ? "作答中" : "未到考"}</td>
+        <td>${g.status === "absent" ? "--" : `${g.mcqScore} / ${g.mcqMax}`}</td>
+        <td>${g.status === "absent" ? "--" : `${g.essayScore} / ${g.essayMax}`}</td>
+        <td><strong>${g.status === "absent" ? "--" : g.totalScore}</strong></td>
+        <td>${escapeHtml(g.submittedAtText || "--")}</td>
+      </tr>`
+    )
+    .join("");
+
+  const statsBarsHtml = (arc.questionStats || [])
+    .map(
+      (st) => `
+      <div class="pdf-bar-row">
+        <div style="width:68px; font-weight:700;">第 ${st.index} 題</div>
+        <div style="flex:1; min-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(st.stem)}</div>
+        <div class="pdf-bar-track">
+          ${st.correctRate > 0 ? `<div class="pdf-bar-ok" style="width:${st.correctRate}%;">${st.correctRate >= 15 ? `對 ${st.correctRate}%` : ""}</div>` : ""}
+          ${st.wrongRate > 0 ? `<div class="pdf-bar-err" style="width:${st.wrongRate}%;">${st.wrongRate >= 15 ? `錯 ${st.wrongRate}%` : ""}</div>` : ""}
+        </div>
+        <div style="width:110px; text-align:right; font-size:12px;">對 ${st.correctRate}% / 錯 ${st.wrongRate}%</div>
+      </div>`
+    )
+    .join("");
+
+  const questionsHtml = (arc.questions || [])
+    .map((q) => {
+      const imgsHtml = (q.images || [])
+        .map((im) => {
+          const src = state.mediaStore[im.mediaId]?.dataUrl || "";
+          if (!src) return "";
+          return `<div class="pdf-img-box"><div class="pdf-img-tag">${escapeHtml(im.tag || "臨床影像")} ${im.label ? `— ${escapeHtml(im.label)}` : ""}</div><img src="${src}" /></div>`;
+        })
+        .join("");
+
+      const optsHtml =
+        q.type === "mcq"
+          ? `<ul class="pdf-opts">${(q.options || [])
+              .map(
+                (o) =>
+                  `<li class="${o.key === q.correctKey ? "is-ans" : ""}"><strong>(${escapeHtml(o.key)})</strong> ${escapeHtml(o.text)} ${o.key === q.correctKey ? "✓ 正確答案" : ""}</li>`
+              )
+              .join("")}</ul>`
+          : `<div class="pdf-essay-ans"><strong>評分關鍵字：</strong>${escapeHtml((q.keywords || []).join("、") || "無")}${
+              q.referenceAnswer ? `<br/><strong>參考標準答案：</strong>${escapeHtml(q.referenceAnswer)}` : ""
+            }</div>`;
+
+      return `
+        <div class="pdf-q-card">
+          <div class="pdf-q-head"><strong>第 ${q.index} 題（${q.type === "mcq" ? "選擇題" : "問答題"}・${q.points} 分）</strong></div>
+          <div class="pdf-q-stem">${escapeHtml(q.stem)}</div>
+          ${imgsHtml}
+          ${optsHtml}
+          <div class="pdf-exp"><strong>💡 解答內容與臨床解析：</strong><br/>${escapeHtml(q.explanation || "（無文字詳解）")}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const html = `<!DOCTYPE html>
+  <html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <title>${escapeHtml(arc.monthKey)}_${escapeHtml(arc.title)}_完整封存報告</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; color: #0f172a; margin: 0; padding: 20px; background: #ffffff; line-height: 1.55; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .no-print-bar { display: flex; justify-content: space-between; align-items: center; background: #0f766e; color: #fff; padding: 12px 18px; border-radius: 10px; margin-bottom: 18px; }
+      .no-print-bar button { background: #fff; color: #0f766e; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 14px; }
+      .header-box { border-bottom: 3px solid #0f766e; padding-bottom: 12px; margin-bottom: 16px; }
+      .header-box h1 { margin: 0 0 6px; font-size: 22px; color: #0f172a; }
+      .meta-row { font-size: 13px; color: #475569; }
+      .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0 20px; }
+      .stat-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+      .stat-card small { color: #475569; display: block; font-size: 12px; }
+      .stat-card strong { font-size: 18px; color: #0f766e; }
+      h2 { font-size: 17px; border-left: 4px solid #0f766e; padding-left: 10px; margin: 22px 0 10px; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 16px; }
+      th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
+      th { background: #f1f5f9; }
+      .pdf-bar-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
+      .pdf-bar-track { width: 180px; height: 18px; background: #e2e8f0; border-radius: 999px; overflow: hidden; display: flex; flex-shrink: 0; }
+      .pdf-bar-ok { background: #16a34a; color: #fff; font-size: 10px; font-weight: 700; text-align: center; line-height: 18px; }
+      .pdf-bar-err { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; text-align: center; line-height: 18px; }
+      .pdf-q-card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 14px; break-inside: avoid; }
+      .pdf-q-head { color: #0f766e; margin-bottom: 6px; font-size: 14px; }
+      .pdf-q-stem { font-weight: 600; white-space: pre-wrap; margin-bottom: 10px; font-size: 14px; }
+      .pdf-img-box { margin: 8px 0 10px; text-align: center; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; background: #0f172a; }
+      .pdf-img-tag { color: #7dd3fc; font-size: 12px; font-weight: 700; margin-bottom: 6px; text-align: left; }
+      .pdf-img-box img { max-width: 100%; max-height: 300px; object-fit: contain; }
+      .pdf-opts { list-style: none; padding: 0; margin: 8px 0; }
+      .pdf-opts li { padding: 5px 8px; border-radius: 6px; margin-bottom: 4px; font-size: 13px; }
+      .pdf-opts li.is-ans { background: #dcfce7; color: #166534; font-weight: 700; }
+      .pdf-essay-ans { background: #f8fafc; padding: 8px 10px; border-radius: 6px; font-size: 13px; margin: 8px 0; white-space: pre-wrap; }
+      .pdf-exp { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 9px 12px; margin-top: 8px; font-size: 13px; white-space: pre-wrap; }
+      @media print {
+        .no-print-bar { display: none !important; }
+        body { padding: 0; }
+        .page-break { page-break-before: always; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="no-print-bar">
+      <div><strong>📄 歷史月份完整報告已備妥</strong>（在列印視窗將目的地選為「另存為 PDF」即可下載 PDF 檔）</div>
+      <button onclick="window.print()">🖨️ 列印 / 另存為 PDF</button>
+    </div>
+    <div class="header-box">
+      <h1>${escapeHtml(arc.systemTitle || DEFAULT_SYSTEM_TITLE)} — ${escapeHtml(arc.title)}</h1>
+      <div class="meta-row">
+        📅 封存月份：<strong>${escapeHtml(arc.monthKey)}</strong> ｜
+        👨‍⚕️ 授課／出題老師：<strong>${escapeHtml(arc.instructorName || "未填寫")}</strong> ｜
+        🕒 封存時間：${escapeHtml(formatDateTime(arc.archivedAt))}
+      </div>
+    </div>
+    <div class="stats-row">
+      <div class="stat-card"><small>已交卷／總人數</small><strong>${s.submittedCount || 0} / ${s.rosterCount || 0}</strong></div>
+      <div class="stat-card"><small>全體平均分（最高/最低）</small><strong>${s.avgScore ?? 0}（${s.maxScore ?? 0}/${s.minScore ?? 0}）</strong></div>
+      <div class="stat-card"><small>及格人數 (≥60)</small><strong>${s.passCount || 0} 人</strong></div>
+      <div class="stat-card"><small>全卷平均答對率</small><strong>${s.overallAvgCorrectRate ?? 0}%（共 ${s.questionCount || 0} 題）</strong></div>
+    </div>
+
+    <h2>一、全體學員成績總表</h2>
+    <table>
+      <thead><tr><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
+      <tbody>${gradesRowsHtml || '<tr><td colspan="7" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
+    </table>
+
+    <h2>二、每題答對／答錯率統計總覽</h2>
+    <div>${statsBarsHtml || "<p>無逐題統計資料</p>"}</div>
+
+    <div class="page-break"></div>
+    <h2>三、完整考題、臨床影像與詳解</h2>
+    ${questionsHtml || "<p>無題目資料</p>"}
+    <script>window.onload = function () { setTimeout(function () { window.print(); }, 450); };</script>
+  </body>
+  </html>`;
+
+  const win = window.open("", "_blank");
+  if (!win) {
+    alert("瀏覽器封鎖了彈出視窗，請允許此網站開啟新視窗後再點「下載 PDF」。");
+    return;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}
+
+function renderArchivesListUI() {
+  if (!els.archivesListContainer) return;
+
+  // 更新月份下拉篩選
+  if (els.archiveMonthFilter) {
+    const prevVal = els.archiveMonthFilter.value || "all";
+    const uniqueMonths = Array.from(new Set(state.archives.map((a) => a.monthKey).filter(Boolean))).sort().reverse();
+    els.archiveMonthFilter.innerHTML =
+      `<option value="all">顯示：全部月份</option>` +
+      uniqueMonths.map((m) => `<option value="${escapeHtml(m)}">📅 ${escapeHtml(m)}</option>`).join("");
+    if (prevVal === "all" || uniqueMonths.includes(prevVal)) {
+      els.archiveMonthFilter.value = prevVal;
+    }
+  }
+
+  const filterMonth = els.archiveMonthFilter?.value || "all";
+  const search = (els.archiveSearchInput?.value || "").trim().toLowerCase();
+
+  const filtered = state.archives.filter((arc) => {
+    if (filterMonth !== "all" && arc.monthKey !== filterMonth) return false;
+    if (search) {
+      const hay = `${arc.monthKey || ""} ${arc.title || ""} ${arc.instructorName || ""} ${arc.systemTitle || ""}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  if (els.archiveCountBadge) {
+    els.archiveCountBadge.textContent = `共 ${filtered.length} 筆封存`;
+  }
+
+  if (filtered.length === 0) {
+    els.archivesListContainer.innerHTML = `
+      <div class="alert alert-info">
+        目前尚無符合條件的歷史月份封存紀錄。每次考試結束後，只需點擊 <strong>「📦 封存本次測驗至歷史月份」</strong> 即可永久留存當月題目、臨床影像詳解、成績與對錯率！
+      </div>
+    `;
+    return;
+  }
+
+  els.archivesListContainer.innerHTML = filtered
+    .map((arc) => {
+      const s = arc.summary || {};
+      const isSelected = state.activeArchiveId === arc.archiveId;
+      return `
+        <div class="q-editor-card" style="border-color:${isSelected ? "var(--primary)" : "var(--border)"}; background:${isSelected ? "var(--primary-light)" : "#ffffff"};">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <span class="badge badge-info">📅 ${escapeHtml(arc.monthKey)}</span>
+                <strong style="font-size:1.06rem;">${escapeHtml(arc.title)}</strong>
+                ${arc.instructorName ? `<span class="badge badge-neutral">👨‍⚕️ ${escapeHtml(arc.instructorName)}</span>` : ""}
+              </div>
+              <div class="form-hint" style="margin:0;">
+                已交卷 <strong>${s.submittedCount || 0}/${s.rosterCount || 0}</strong> 人 ｜
+                平均 <strong>${s.avgScore ?? 0}</strong> 分（及格 ${s.passCount || 0} 人）｜
+                共 <strong>${s.questionCount || 0}</strong> 題（全卷平均答對率 <strong>${s.overallAvgCorrectRate ?? 0}%</strong>）｜
+                封存時間：${escapeHtml(formatDateTime(arc.archivedAt))}
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm btn-view-archive" data-aid="${escapeHtml(arc.archiveId)}">👁️ 展開完整檢視</button>
+              <button type="button" class="btn btn-success btn-sm btn-dl-archive-excel" data-aid="${escapeHtml(arc.archiveId)}">📥 下載 Excel</button>
+              <button type="button" class="btn btn-accent btn-sm btn-dl-archive-pdf" data-aid="${escapeHtml(arc.archiveId)}">🖨️ 下載 PDF</button>
+              <button type="button" class="btn btn-danger btn-sm btn-del-archive" data-aid="${escapeHtml(arc.archiveId)}">🗑️</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  els.archivesListContainer.querySelectorAll(".btn-view-archive").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const arc = state.archives.find((x) => x.archiveId === btn.dataset.aid);
+      if (arc) {
+        state.activeArchiveId = arc.archiveId;
+        renderArchivesListUI();
+        renderArchiveDetailPanel(arc);
+        els.archiveDetailPanel?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  });
+
+  els.archivesListContainer.querySelectorAll(".btn-dl-archive-excel").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const arc = state.archives.find((x) => x.archiveId === btn.dataset.aid);
+      if (arc) exportArchiveToExcel(arc);
+    });
+  });
+
+  els.archivesListContainer.querySelectorAll(".btn-dl-archive-pdf").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const arc = state.archives.find((x) => x.archiveId === btn.dataset.aid);
+      if (arc) exportArchiveToPdf(arc);
+    });
+  });
+
+  els.archivesListContainer.querySelectorAll(".btn-del-archive").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const arc = state.archives.find((x) => x.archiveId === btn.dataset.aid);
+      if (!arc) return;
+      if (!confirm(`確定要刪除「${arc.monthKey}｜${arc.title}」的歷史封存紀錄嗎？此動作無法復原。`)) return;
+      try {
+        await deleteDoc(doc(state.db, COLLECTIONS.ARCHIVES, arc.archiveId));
+        if (state.activeArchiveId === arc.archiveId) {
+          state.activeArchiveId = null;
+          els.archiveDetailPanel?.classList.add("hidden");
+        }
+        showToast("已刪除該筆歷史封存紀錄。", "warning");
+      } catch (err) {
+        showToast(`刪除失敗：${err.message}`, "danger");
+      }
+    });
+  });
+}
+
+async function renderArchiveDetailPanel(arc) {
+  if (!els.archiveDetailPanel || !arc) return;
+  els.archiveDetailPanel.classList.remove("hidden");
+
+  await ensureQuestionImagesHydrated(arc.questions || []);
+
+  const s = arc.summary || {};
+  const gradeRows = (arc.grades || [])
+    .map(
+      (g) => `
+      <tr>
+        <td><strong>${escapeHtml(g.studentId)}</strong></td>
+        <td>${escapeHtml(g.studentName)}</td>
+        <td>${g.status === "submitted" ? `<span class="badge badge-success">已交卷</span>` : `<span class="badge badge-neutral">未交卷</span>`}</td>
+        <td>${g.status === "absent" ? "--" : `${g.mcqScore} / ${g.mcqMax}`}</td>
+        <td>${g.status === "absent" ? "--" : `${g.essayScore} / ${g.essayMax}`}</td>
+        <td><strong>${g.status === "absent" ? "--" : g.totalScore}</strong></td>
+        <td>${escapeHtml(g.submittedAtText || "--")}</td>
+      </tr>`
+    )
+    .join("");
+
+  const barsHtml = (arc.questionStats || [])
+    .map(
+      (st) => `
+      <div class="bar-overview-row">
+        <div><strong>第 ${st.index} 題</strong> <span class="badge ${st.type === "mcq" ? "badge-info" : "badge-warning"}">${st.type === "mcq" ? "選" : "問"}</span></div>
+        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(st.stem)}">${escapeHtml(st.stem)}</div>
+        <div>
+          <div class="stacked-bar-track">
+            ${st.correctRate > 0 ? `<div class="stacked-bar-correct" style="width:${st.correctRate}%;">${st.correctRate >= 14 ? `對 ${st.correctRate}%` : ""}</div>` : ""}
+            ${st.wrongRate > 0 ? `<div class="stacked-bar-wrong" style="width:${st.wrongRate}%;">${st.wrongRate >= 14 ? `錯 ${st.wrongRate}%` : ""}</div>` : ""}
+          </div>
+        </div>
+        <div style="text-align:right; font-size:0.82rem; color:var(--text-muted);">對 ${st.correctRate}% / 錯 ${st.wrongRate}%</div>
+      </div>`
+    )
+    .join("");
+
+  const questionsHtml = (arc.questions || [])
+    .map((q) => {
+      const imgsHtml = (q.images || [])
+        .map((im) => {
+          const src = state.mediaStore[im.mediaId]?.dataUrl || "";
+          return `
+            <figure class="clinical-media-figure archive-media-zoom" data-src="${escapeHtml(src)}" data-tag="${escapeHtml(im.tag || "臨床影像")}" data-label="${escapeHtml(im.label || "")}">
+              <div class="clinical-media-topbar">
+                <span class="clinical-media-tag">${escapeHtml(im.tag || "臨床影像")}</span>
+                <span class="clinical-media-zoom-hint">🔍 點擊放大檢視</span>
+              </div>
+              <div class="clinical-media-img-wrap">
+                ${src ? `<img src="${src}" alt="${escapeHtml(im.tag || "臨床影像")}" />` : `<div style="color:#94a3b8; padding:20px;">（影像載入中或已移除）</div>`}
+              </div>
+              ${im.label ? `<figcaption class="clinical-media-caption">${escapeHtml(im.label)}</figcaption>` : ""}
+            </figure>`;
+        })
+        .join("");
+
+      const ansHtml =
+        q.type === "mcq"
+          ? `<div class="option-list">${(q.options || [])
+              .map(
+                (o) =>
+                  `<div class="option-item ${o.key === q.correctKey ? "review-correct" : ""}" style="cursor:default; padding:8px 12px;">
+                     <span class="option-key">(${escapeHtml(o.key)})</span>
+                     <span>${escapeHtml(o.text)}</span>
+                     ${o.key === q.correctKey ? `<span class="badge badge-success" style="margin-left:auto;">✓ 正解</span>` : ""}
+                   </div>`
+              )
+              .join("")}</div>`
+          : `<div class="wrong-answer-box wrong-choice-good">
+               <strong>評分關鍵字：</strong>${escapeHtml((q.keywords || []).join("、") || "無")}
+               ${q.referenceAnswer ? `<div style="margin-top:6px; white-space:pre-wrap;"><strong>參考答案：</strong>${escapeHtml(q.referenceAnswer)}</div>` : ""}
+             </div>`;
+
+      return `
+        <div class="q-editor-card" style="background:#ffffff;">
+          <div style="margin-bottom:8px;">
+            <strong style="color:var(--primary);">第 ${q.index} 題</strong>
+            <span class="badge ${q.type === "mcq" ? "badge-info" : "badge-warning"}">${q.type === "mcq" ? "選擇題" : "問答題"} ${q.points} 分</span>
+          </div>
+          <p style="margin:0 0 10px; font-weight:600; white-space:pre-wrap;">${escapeHtml(q.stem)}</p>
+          ${imgsHtml ? `<div class="clinical-media-grid">${imgsHtml}</div>` : ""}
+          ${ansHtml}
+          <div class="explanation-box" style="margin-top:10px; padding:12px 14px;">
+            <div class="explanation-box-title" style="font-size:0.9rem;">💡 解答內容與臨床解析</div>
+            <div class="explanation-box-body" style="font-size:0.92rem;">${escapeHtml(q.explanation || "（無文字詳解）")}</div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  els.archiveDetailPanel.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">📅 ${escapeHtml(arc.monthKey)} ｜ ${escapeHtml(arc.title)}</h2>
+          <p class="card-subtitle">
+            授課老師：${escapeHtml(arc.instructorName || "未填寫")} ｜
+            已交卷 ${s.submittedCount || 0}/${s.rosterCount || 0} 人 ｜
+            平均 ${s.avgScore ?? 0} 分 ｜ 全卷答對率 ${s.overallAvgCorrectRate ?? 0}%
+          </p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btn-detail-dl-excel" class="btn btn-success btn-sm">📥 下載 Excel</button>
+          <button type="button" id="btn-detail-dl-pdf" class="btn btn-accent btn-sm">🖨️ 下載 PDF 完整報告</button>
+          <button type="button" id="btn-close-archive-detail" class="btn btn-secondary btn-sm">收合詳情</button>
+        </div>
+      </div>
+
+      <h3 style="margin:8px 0 10px;">📊 一、學員成績總表</h3>
+      <div class="table-wrap" style="margin-bottom:22px;">
+        <table class="data-table">
+          <thead><tr><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
+          <tbody>${gradeRows || '<tr><td colspan="7" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:18px 0 10px;">📈 二、每題答對／答錯率 Bar</h3>
+      <div style="margin-bottom:22px;">${barsHtml || '<p class="card-subtitle">無統計資料</p>'}</div>
+
+      <h3 style="margin:18px 0 10px;">📝 三、完整考題、臨床影像與詳解</h3>
+      <div>${questionsHtml || '<p class="card-subtitle">無題目資料</p>'}</div>
+    </div>
+  `;
+
+  document.getElementById("btn-detail-dl-excel")?.addEventListener("click", () => exportArchiveToExcel(arc));
+  document.getElementById("btn-detail-dl-pdf")?.addEventListener("click", () => exportArchiveToPdf(arc));
+  document.getElementById("btn-close-archive-detail")?.addEventListener("click", () => {
+    state.activeArchiveId = null;
+    els.archiveDetailPanel.classList.add("hidden");
+    renderArchivesListUI();
+  });
+  els.archiveDetailPanel.querySelectorAll(".archive-media-zoom").forEach((fig) => {
+    fig.addEventListener("click", () => {
+      if (fig.dataset.src) openImageLightbox(fig.dataset.src, fig.dataset.tag, fig.dataset.label);
+    });
+  });
+}
+
+function initArchivesUI() {
+  els.btnArchiveCurrentExam?.addEventListener("click", archiveCurrentExamToHistory);
+  els.btnArchiveFromTab?.addEventListener("click", archiveCurrentExamToHistory);
+  els.archiveMonthFilter?.addEventListener("change", renderArchivesListUI);
+  els.archiveSearchInput?.addEventListener("input", renderArchivesListUI);
+}
+
+// =========================================================
 // 登入與啟動
 // =========================================================
 els.btnGoogleLogin.addEventListener("click", async () => {
@@ -3885,6 +4462,7 @@ function bootstrap() {
   initLiveReviewUI();
   initRosterUI();
   initAnalyticsAndScoreSettingsUI();
+  initArchivesUI();
 
   onAuthStateChanged(auth, async (user) => {
     if (!user || user.isAnonymous) {
