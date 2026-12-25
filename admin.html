@@ -198,6 +198,26 @@
                 </div>
               </div>
             </div>
+
+            <!-- 出題老師專用獨立連結卡片 -->
+            <div class="lecturer-link-card">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <strong style="font-size:0.92rem; color:#1e40af;">👨‍⚕️ 出題／講解老師獨立連結</strong>
+                <span id="lecturer-gate-badge" class="badge badge-neutral">尚未產生</span>
+              </div>
+              <p class="form-hint" style="margin:0 0 8px;">
+                傳給本月出題老師專用：可看即時分數、每題對錯率 Bar、考後成績，並操控同步解答與在 EKG/CXR/CT/MRI 上畫筆標註（不會看到本管理控制台）。
+              </p>
+              <div style="display:flex; gap:6px; margin-bottom:8px;">
+                <input id="lecturer-url-input" class="input" type="text" readonly placeholder="點擊下方按鈕產生專屬連結..." style="font-size:0.8rem; background:#ffffff;" />
+                <button type="button" id="btn-copy-lecturer-url" class="btn btn-accent btn-sm">複製</button>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" id="btn-regen-lecturer-url" class="btn btn-primary btn-sm">🔗 產生／重新產生連結</button>
+                <button type="button" id="btn-toggle-lecturer-gate" class="btn btn-secondary btn-sm hidden">⏸️ 停用連結</button>
+                <a id="btn-open-lecturer-url" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm hidden">↗ 預覽開啟</a>
+              </div>
+            </div>
           </div>
         </div>
 

@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>住院醫師／專科護理師教案測驗｜出題老師專屬講解室</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+</head>
+<body>
+  <header id="lecturer-topbar" class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">👨‍⚕️</span>
+        <div>
+          <h1 id="lecturer-topbar-title">住院醫師／專科護理師教案測驗｜出題老師專屬講解室</h1>
+          <div class="brand-sub-row">
+            <small id="lecturer-role-label">即時監看與考後同步講解（獨立唯讀安全通道）</small>
+            <span id="lecturer-instructor-pill" class="instructor-pill hidden"></span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span id="lecturer-exam-status-badge" class="badge badge-neutral">連線中</span>
+        <span id="lecturer-live-review-pill" class="badge badge-live hidden">📡 同步解答廣播中</span>
+        <div id="lecturer-timer-pill" class="timer-pill hidden">
+          <span>⏱ 剩餘</span>
+          <span id="lecturer-timer-display">--:--</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 醒目頁首橫幅（若後台設定為 hero 版面） -->
+    <div id="lecturer-hero-banner" class="hero-title-banner hidden">
+      <span id="lecturer-hero-system-tag" class="hero-system-tag">住院醫師／專科護理師教案測驗</span>
+      <h2 id="lecturer-hero-exam-title">當月臨床教案測驗</h2>
+      <div id="lecturer-hero-instructor-wrap" class="hidden">
+        <span id="lecturer-hero-instructor-text" class="hero-instructor"></span>
+      </div>
+    </div>
+
+    <!-- 驗證中 -->
+    <section id="view-loading" class="card center-card">
+      <div class="center-icon">⏳</div>
+      <h2>正在驗證出題老師專屬連結...</h2>
+      <p class="card-subtitle" id="loading-status">請稍候，正在建立安全連線</p>
+    </section>
+
+    <!-- 連結無效或需輸入通行碼 -->
+    <section id="view-auth-error" class="card center-card hidden">
+      <div class="center-icon">🔐</div>
+      <h2>出題老師專屬連結驗證</h2>
+      <p id="auth-error-message" class="card-subtitle" style="margin-bottom: 18px;">
+        請使用管理老師提供的專屬連結開啟本頁面，或於下方貼上本次出題老師通行碼。
+      </p>
+      <form id="manual-token-form" style="text-align:left;">
+        <div class="form-group">
+          <label class="form-label" for="manual-token-input">出題老師通行碼（Token）</label>
+          <input id="manual-token-input" class="input" type="text" placeholder="貼上管理老師提供的 lec_... 通行碼" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">驗證並進入講解室</button>
+      </form>
+    </section>
+
+    <!-- 出題老師主工作台 -->
+    <section id="view-dashboard" class="hidden">
+      <div id="toast-banner" class="alert alert-success hidden"></div>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="realtime">📡 即時測驗與分數</button>
+        <button type="button" class="tab-btn" data-tab="analytics">📈 每題對錯率 Bar</button>
+        <button type="button" class="tab-btn" data-tab="grades">📊 測驗後成績總表</button>
+        <button type="button" class="tab-btn" data-tab="review">📖 測驗後同步解答與影像畫筆</button>
+      </nav>
+
+      <!-- ===================================================
+           TAB 1: 測驗進行中即時分數監看
+      ==================================================== -->
+      <div id="tab-realtime" class="tab-panel">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-label">應考總人數</div>
+            <div class="stat-value" id="rt-stat-total">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">等待 / 作答中</div>
+            <div class="stat-value" id="rt-stat-active" style="color:var(--accent);">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">已交卷人數</div>
+            <div class="stat-value" id="rt-stat-submitted" style="color:var(--success);">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">即時平均分數</div>
+            <div class="stat-value" id="rt-stat-avg" style="color:var(--primary);">--</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📡 測驗即時作答進度與即時分數（自動更新）</h2>
+              <p class="card-subtitle">學員每填答一題，系統即自動即時計算暫計分數；交卷後呈現正式成績</p>
+            </div>
+            <button type="button" id="btn-go-review-tab" class="btn btn-accent btn-sm">
+              📖 前往測驗後同步解答與畫筆
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>員編／學號</th>
+                  <th>姓名</th>
+                  <th>狀態</th>
+                  <th>作答進度</th>
+                  <th>選擇題即時得分</th>
+                  <th>問答題即時得分</th>
+                  <th>即時總分</th>
+                </tr>
+              </thead>
+              <tbody id="rt-table-body">
+                <tr><td colspan="7" style="text-align:center; color:var(--text-muted);">等待學員入場作答中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===================================================
+           TAB 2: 每題答對／答錯率長條圖 (Bar)
+      ==================================================== -->
+      <div id="tab-analytics" class="tab-panel hidden">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-label">納入統計人數</div>
+            <div class="stat-value" id="an-stat-count">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">全卷平均答對率</div>
+            <div class="stat-value" id="an-stat-avg" style="color:var(--primary);">--</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">答錯率最高題目</div>
+            <div class="stat-value" id="an-stat-hardest" style="color:var(--danger); font-size:1.1rem;">--</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">答對率最高題目</div>
+            <div class="stat-value" id="an-stat-easiest" style="color:var(--success); font-size:1.1rem;">--</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📈 每題答對／答錯率一頁式長條圖（Bar）</h2>
+              <p class="card-subtitle">綠色長條為答對率、紅色長條為答錯率；點任一題可捲動至詳細選項分佈或直接推播講解</p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.85rem; font-weight:600; cursor:pointer;">
+                <input type="checkbox" id="opt-an-include-live" checked /> 含作答中即時統計
+              </label>
+              <select id="an-sort-select" class="select" style="width:170px; padding:6px 10px; font-size:0.85rem;">
+                <option value="index">排序：依原始題號</option>
+                <option value="wrong_desc">排序：答錯率由高到低</option>
+                <option value="correct_desc">排序：答對率由高到低</option>
+              </select>
+              <button type="button" id="btn-an-export" class="btn btn-success btn-sm">📥 匯出統計 Excel</button>
+            </div>
+          </div>
+          <div id="an-bar-overview"></div>
+        </div>
+
+        <div id="an-detail-cards"></div>
+      </div>
+
+      <!-- ===================================================
+           TAB 3: 測驗後成績總表
+      ==================================================== -->
+      <div id="tab-grades" class="tab-panel hidden">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-label">已交卷／總人數</div>
+            <div class="stat-value" id="gr-stat-count">0 / 0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">全體平均分</div>
+            <div class="stat-value" id="gr-stat-avg">--</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">最高分 / 最低分</div>
+            <div class="stat-value" id="gr-stat-minmax">--</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">及格人數 (≥60)</div>
+            <div class="stat-value" id="gr-stat-pass" style="color:var(--success);">0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📊 測驗後成績總表</h2>
+              <p class="card-subtitle">已交卷學員之正式批改成績總覽，可一鍵匯出 Excel 留存</p>
+            </div>
+            <button type="button" id="btn-gr-export" class="btn btn-success btn-sm">📥 匯出成績 Excel</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>員編／學號</th>
+                  <th>姓名</th>
+                  <th>選擇題得分</th>
+                  <th>問答題得分</th>
+                  <th>總分</th>
+                  <th>交卷時間</th>
+                </tr>
+              </thead>
+              <tbody id="gr-table-body">
+                <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">尚無已交卷成績資料</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===================================================
+           TAB 4: 測驗後同步解答與臨床影像畫筆標註
+      ==================================================== -->
+      <div id="tab-review" class="tab-panel hidden">
+        <div id="review-not-ended-alert" class="alert alert-warning hidden">
+          ⏳ <strong>目前測驗尚未結束</strong>：為保護測驗公平性，待管理老師結束測驗後，您即可在此按下「🟢 開啟同步解答」，將每題答案、詳解與您在 EKG / CXR / CT / MRI / 照片上的畫筆標註即時同步到所有考生畫面！（目前您可先在下方預覽題目）
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📖 測驗後同步解答與臨床影像畫筆控制台</h2>
+              <p class="card-subtitle">切換題目、公佈答案或在 EKG / CXR / CT / MRI / 照片上用筆畫圈與箭頭，所有考生畫面皆會即時同步看到！</p>
+            </div>
+            <span id="review-status-badge" class="badge badge-neutral">尚未開啟同步解答</span>
+          </div>
+
+          <div class="row" style="align-items:center; margin-bottom:14px;">
+            <button type="button" id="btn-start-live-review" class="btn btn-primary btn-lg">
+              🟢 開啟同步解答（同步至全體考生畫面）
+            </button>
+            <button type="button" id="btn-stop-live-review" class="btn btn-danger btn-lg hidden">
+              🔴 結束並關閉同步解答
+            </button>
+            <div style="display:flex; align-items:center; gap:8px; margin-left:auto; flex-wrap:wrap;">
+              <label class="form-label" for="review-mode-select" style="margin:0;">同步模式：</label>
+              <select id="review-mode-select" class="select" style="width:260px;">
+                <option value="single">🎯 單題同步講解（考生畫面跟隨老師題號）</option>
+                <option value="all">📚 開放全卷解答（考生自由瀏覽全卷）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="row" style="padding:10px 14px; background:#f8fafc; border:1px solid var(--border); border-radius:10px; align-items:center; gap:18px;">
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.92rem; font-weight:700; cursor:pointer;">
+              <input type="checkbox" id="opt-review-reveal" checked />
+              ✅ 同步顯示本題「標準答案與解答內容」（取消勾選可先只秀題目與影像讓學員搶答）
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.92rem; font-weight:600; cursor:pointer;">
+              <input type="checkbox" id="opt-review-stats" checked />
+              📊 同步顯示全班各選項作答百分比
+            </label>
+          </div>
+
+          <div id="review-q-strip" class="review-q-pill-strip"></div>
+
+          <div class="row" style="margin-top:8px;">
+            <button type="button" id="btn-review-prev" class="btn btn-secondary col">⬅ 上一題</button>
+            <button type="button" id="btn-review-toggle-reveal" class="btn btn-accent col">👁️ 隱藏／公佈答案與詳解</button>
+            <button type="button" id="btn-review-next" class="btn btn-primary col">下一題 ➡</button>
+          </div>
+        </div>
+
+        <div id="review-stage-container"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 全螢幕臨床影像放大＋畫筆標註 Lightbox Modal（老師可放大全螢幕畫重點，考生畫面同步看見！） -->
+  <div id="modal-image-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-toolbar">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span id="lightbox-tag" class="clinical-media-tag">臨床影像</span>
+        <strong id="lightbox-title" style="font-size:0.95rem;">全螢幕放大與畫筆標註</strong>
+      </div>
+      <div class="annotation-tool-group">
+        <button type="button" id="lb-toggle-draw" class="anno-btn active">✏️ 畫筆標註：開</button>
+        <button type="button" class="anno-btn lb-tool-btn active" data-tool="pen">✏️ 畫筆</button>
+        <button type="button" class="anno-btn lb-tool-btn" data-tool="arrow">➔ 箭頭</button>
+        <button type="button" class="anno-btn lb-tool-btn" data-tool="circle">⭕ 圈選</button>
+        <button type="button" class="anno-btn lb-tool-btn" data-tool="highlighter">🖍️ 螢光</button>
+        <button type="button" class="anno-color-dot lb-color-btn active" data-color="#ef4444" style="background:#ef4444;" title="紅筆"></button>
+        <button type="button" class="anno-color-dot lb-color-btn" data-color="#facc15" style="background:#facc15;" title="黃筆"></button>
+        <button type="button" class="anno-color-dot lb-color-btn" data-color="#22d3ee" style="background:#22d3ee;" title="青藍"></button>
+        <button type="button" class="anno-color-dot lb-color-btn" data-color="#4ade80" style="background:#4ade80;" title="亮綠"></button>
+        <button type="button" id="lb-undo-btn" class="anno-btn">↩️ 復原</button>
+        <button type="button" id="lb-clear-btn" class="anno-btn" style="border-color:#f87171; color:#fca5a5;">🗑️ 清除</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1">100%</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1.5">150%</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="2.2">220%</button>
+        <button type="button" id="btn-close-lightbox" class="btn btn-danger btn-sm">✕ 關閉</button>
+      </div>
+    </div>
+    <div id="lightbox-viewport" class="lightbox-viewport">
+      <div id="lightbox-stage-wrap" class="lightbox-stage-wrap">
+        <img id="lightbox-img" src="" alt="臨床醫學影像" style="width: 92vw; max-width: 1100px;" />
+        <canvas id="lightbox-anno-canvas" class="annotation-overlay drawing-enabled"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/lecturer.js"></script>
+</body>
+</html>

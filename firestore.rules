@@ -46,6 +46,12 @@ rules_version = '2';
 //   - allQuestions: list (required, max 500 items; MUST be empty when active == false)
 //   - updatedAt: timestamp (required)
 //
+// Collection: exam_public
+// Document ID: live_annotations (singleton document; real-time clinical image pen strokes)
+// Fields:
+//   - byMedia: map (required, max 100 entries; non-empty ONLY when /exams/current.status == 'ended')
+//   - updatedAt: timestamp (required)
+//
 // Collection: exam_media
 // Document ID: {mediaId} (clinical images: EKG, CXR, CT/MRI, Echo, clinical photos)
 // Fields:
@@ -56,7 +62,7 @@ rules_version = '2';
 //   - updatedAt: timestamp (required)
 //
 // Collection: exam_secret
-// Document ID: answer_key (singleton document; teacher ONLY)
+// Document ID: answer_key (singleton document; teacher read/write, authorized lecturer get ONLY)
 // Fields:
 //   - items: map (required, max 500 entries of answer keys, essay keywords & explanations)
 //   - updatedAt: timestamp (required)
@@ -69,8 +75,21 @@ rules_version = '2';
 //   - essayDrawCount: int (required, 0..500)
 //   - updatedAt: timestamp (required)
 //
+// Collection: exam_secret
+// Document ID: lecturer_gate (singleton document; teacher ONLY; controls guest/monthly lecturer token access)
+// Fields:
+//   - token: string (required, 16..128 chars)
+//   - enabled: bool (required)
+//   - updatedAt: timestamp (required)
+//
+// Collection: lecturer_auth
+// Document ID: {uid} (guest/monthly lecturer token claim; owner creates/updates with valid active token)
+// Fields:
+//   - token: string (required, 16..128 chars, must match active /exam_secret/lecturer_gate.token)
+//   - updatedAt: timestamp (required, == request.time)
+//
 // Collection: grades
-// Document ID: {studentId} (teacher ONLY; students NEVER read or write)
+// Document ID: {studentId} (teacher read/write, authorized lecturer read ONLY; students NEVER read or write)
 // Fields:
 //   - studentId: string (required, matches doc ID, 1..50 chars)
 //   - studentName: string (required, max 100 chars)
@@ -158,6 +177,23 @@ service cloud.firestore {
           // 老師 Google 信箱（小寫，須與 js/firebase-config.js 的 ALLOWED_TEACHER_EMAILS 一致）
           'nancy349877@gmail.com'
         ];
+    }
+
+    // Guest/Monthly Lecturer token access helpers
+    function isValidLecturerToken(token) {
+      return isSignedIn() &&
+        token is string &&
+        token.size() >= 16 &&
+        token.size() <= 128 &&
+        exists(/databases/$(database)/documents/exam_secret/lecturer_gate) &&
+        get(/databases/$(database)/documents/exam_secret/lecturer_gate).data.enabled == true &&
+        get(/databases/$(database)/documents/exam_secret/lecturer_gate).data.token == token;
+    }
+
+    function isAuthorizedLecturer() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/lecturer_auth/$(request.auth.uid)) &&
+        isValidLecturerToken(get(/databases/$(database)/documents/lecturer_auth/$(request.auth.uid)).data.token);
     }
 
     // Ownership helpers for student-owned submission & result documents
@@ -322,6 +358,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidLiveAnnotations(data) {
+      return hasOnlyAllowedFields(['byMedia', 'updatedAt']) &&
+        hasRequiredFields(['byMedia', 'updatedAt']) &&
+        data.byMedia is map &&
+        data.byMedia.size() <= 100 &&
+        // Anti-leak invariant: non-empty clinical image annotations can ONLY be broadcast once exam has ended.
+        (data.byMedia.size() == 0 || isCurrentExamStatus('ended')) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidExamMedia(data, mediaId) {
       return hasOnlyAllowedFields([
           'mediaId',
@@ -371,6 +417,24 @@ service cloud.firestore {
         data.essayDrawCount >= 0 &&
         data.essayDrawCount <= 500 &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidLecturerGate(data) {
+      return hasOnlyAllowedFields(['token', 'enabled', 'updatedAt']) &&
+        hasRequiredFields(['token', 'enabled', 'updatedAt']) &&
+        data.token is string &&
+        data.token.size() >= 16 &&
+        data.token.size() <= 128 &&
+        data.enabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLecturerAuth(data) {
+      return hasOnlyAllowedFields(['token', 'updatedAt']) &&
+        hasRequiredFields(['token', 'updatedAt']) &&
+        isValidLecturerToken(data.token) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
     }
 
     function isValidGrade(data, studentId) {
@@ -632,31 +696,40 @@ service cloud.firestore {
     // 2. Public exam questions (singleton: /exam_public/paper)
     // CRITICAL: Students can ONLY read questions while exams/current.status == 'active'.
     match /exam_public/paper {
-      allow get: if isTeacher() || (isSignedIn() && isCurrentExamStatus('active'));
+      allow get: if isTeacher() || isAuthorizedLecturer() || (isSignedIn() && isCurrentExamStatus('active'));
       allow list, delete: if isTeacher();
       allow create, update: if isTeacher() && isValidPublicPaper(request.resource.data);
     }
 
     // 2b. Post-exam synchronized answer & explanation broadcast (singleton: /exam_public/live_review)
-    // Examinees can attach a real-time listener (get), while teacher writes are strictly gated
+    // Examinees can attach a real-time listener (get), while teacher/lecturer writes are strictly gated
     // so active == true is ONLY allowed when exams/current.status == 'ended'.
     match /exam_public/live_review {
       allow get: if isSignedIn();
       allow list, delete: if isTeacher();
-      allow create, update: if isTeacher() && isValidLiveReview(request.resource.data);
+      allow create, update: if (isTeacher() || isAuthorizedLecturer()) && isValidLiveReview(request.resource.data);
     }
 
-    // 2c. Clinical images: EKG, CXR, CT/MRI, Echo, clinical photos (/exam_media/{mediaId})
+    // 2c. Real-time clinical image pen strokes for EKG/CXR/CT/MRI/photos (singleton: /exam_public/live_annotations)
+    // Non-empty annotations can ONLY be broadcast once exams/current.status == 'ended'.
+    match /exam_public/live_annotations {
+      allow get: if isSignedIn();
+      allow list, delete: if isTeacher();
+      allow create, update: if (isTeacher() || isAuthorizedLecturer()) && isValidLiveAnnotations(request.resource.data);
+    }
+
+    // 2d. Clinical images: EKG, CXR, CT/MRI, Echo, clinical photos (/exam_media/{mediaId})
     // Examinees may fetch individual media documents by ID ONLY during active exam or ended review/results (NEVER list).
     match /exam_media/{mediaId} {
-      allow get: if isTeacher() || (isSignedIn() && isCurrentExamStatusIn(['active', 'ended']));
+      allow get: if isTeacher() || isAuthorizedLecturer() || (isSignedIn() && isCurrentExamStatusIn(['active', 'ended']));
       allow list, delete: if isTeacher();
       allow create, update: if isTeacher() && isValidExamMedia(request.resource.data, mediaId);
     }
 
-    // 3. Secret answer key & essay grading keywords (Teacher ONLY)
+    // 3. Secret answer key & essay grading keywords (Teacher read/write; Authorized Lecturer get ONLY)
     match /exam_secret/answer_key {
-      allow read, delete: if isTeacher();
+      allow get: if isTeacher() || isAuthorizedLecturer();
+      allow list, delete: if isTeacher();
       allow create, update: if isTeacher() && isValidAnswerKey(request.resource.data);
     }
 
@@ -666,9 +739,24 @@ service cloud.firestore {
       allow create, update: if isTeacher() && isValidQuestionBank(request.resource.data);
     }
 
-    // 4. Student grades & manual overrides (Teacher ONLY — students NEVER read full gradebook)
-    match /grades/{studentId} {
+    // 3c. Guest/Monthly Lecturer token gate (Teacher ONLY)
+    match /exam_secret/lecturer_gate {
       allow read, delete: if isTeacher();
+      allow create, update: if isTeacher() && isValidLecturerGate(request.resource.data);
+    }
+
+    // 3d. Guest/Monthly Lecturer auth claim collection (/lecturer_auth/{uid})
+    match /lecturer_auth/{uid} {
+      allow get: if isTeacher() || isOwner(uid);
+      allow list: if isTeacher();
+      allow create, update: if isOwner(uid) && isValidLecturerAuth(request.resource.data);
+      allow delete: if isTeacher() || isOwner(uid);
+    }
+
+    // 4. Student grades & manual overrides (Teacher read/write; Authorized Lecturer read ONLY — students NEVER read)
+    match /grades/{studentId} {
+      allow read: if isTeacher() || isAuthorizedLecturer();
+      allow delete: if isTeacher();
       allow create, update: if isTeacher() && isValidGrade(request.resource.data, studentId);
     }
 
@@ -688,9 +776,9 @@ service cloud.firestore {
 
     // 5. Student exam submissions (device-locked via ownerUid)
     match /submissions/{studentId} {
-      // Teachers can read/list all submissions; students can ONLY get their own doc (no list).
-      allow get: if isTeacher() || isDocOwner();
-      allow list: if isTeacher();
+      // Teachers & authorized lecturers can read/list all submissions; students can ONLY get their own doc (no list).
+      allow get: if isTeacher() || isAuthorizedLecturer() || isDocOwner();
+      allow list: if isTeacher() || isAuthorizedLecturer();
 
       // Students can create once per unclaimed studentId while exam is waiting/active.
       allow create: if (isTeacher() && isValidSubmission(request.resource.data, studentId)) ||

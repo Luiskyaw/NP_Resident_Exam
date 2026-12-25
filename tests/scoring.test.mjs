@@ -17,6 +17,11 @@ import {
   sanitizeQuestionImagesMeta,
   buildLiveReviewPayload
 } from "../js/scoring.js";
+import {
+  makeAnnotationKey,
+  simplifyPoints,
+  sanitizeStrokeList
+} from "../js/annotation-canvas.js";
 
 test("normalizeForMatch 正確處理全半形、大小寫與標點空白", () => {
   assert.equal(normalizeForMatch("ＡＢＣ　123，高血壓！"), "abc123高血壓");
@@ -258,4 +263,31 @@ test("buildLiveReviewPayload 測驗後同步解答系統：關閉時零資料、
   assert.equal(allOpen.mode, "all");
   assert.equal(allOpen.allQuestions.length, 2);
   assert.equal(allOpen.allQuestions[1].referenceAnswer.includes("Norepinephrine"), true);
+});
+
+test("annotation-canvas 臨床影像畫筆座標正規化、簡化與筆劃過濾", () => {
+  assert.equal(makeAnnotationKey("q_1", "media_cxr_1"), "q_1__media_cxr_1");
+
+  const simplified = simplifyPoints([
+    [0.1, 0.1],
+    [0.1001, 0.1001], // 過近微抖動點應被過濾
+    [0.5, 0.5],
+    [0.8, 0.8]
+  ]);
+  assert.equal(simplified.length, 3);
+
+  const cleaned = sanitizeStrokeList([
+    {
+      id: "s1",
+      tool: "arrow",
+      color: "#ef4444",
+      width: 0.006,
+      points: [[-0.2, 0.5], [1.4, 0.75]]
+    },
+    { id: "bad", tool: "pen", points: [[0.1, 0.1]] } // 單點無效筆劃應過濾
+  ]);
+  assert.equal(cleaned.length, 1);
+  assert.equal(cleaned[0].tool, "arrow");
+  assert.deepEqual(cleaned[0].points[0], [0, 0.5]);
+  assert.deepEqual(cleaned[0].points[1], [1, 0.75]);
 });

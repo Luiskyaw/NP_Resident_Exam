@@ -79,6 +79,7 @@ const state = {
     revealAnswer: true,
     showStats: true
   },
+  lecturerGate: null,
   unsubscribes: []
 };
 
@@ -131,6 +132,12 @@ const els = {
   studentUrlInput: document.getElementById("student-url-input"),
   btnCopyUrl: document.getElementById("btn-copy-url"),
   btnQrFullscreen: document.getElementById("btn-qr-fullscreen"),
+  lecturerGateBadge: document.getElementById("lecturer-gate-badge"),
+  lecturerUrlInput: document.getElementById("lecturer-url-input"),
+  btnCopyLecturerUrl: document.getElementById("btn-copy-lecturer-url"),
+  btnRegenLecturerUrl: document.getElementById("btn-regen-lecturer-url"),
+  btnToggleLecturerGate: document.getElementById("btn-toggle-lecturer-gate"),
+  btnOpenLecturerUrl: document.getElementById("btn-open-lecturer-url"),
   statTotalStudents: document.getElementById("stat-total-students"),
   statActiveStudents: document.getElementById("stat-active-students"),
   statSubmittedStudents: document.getElementById("stat-submitted-students"),
@@ -616,7 +623,13 @@ function startRealtimeListeners() {
     renderLiveReviewAdminUI();
   });
 
-  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades);
+  // 6. 監聽出題老師獨立連結設定 exam_secret/lecturer_gate
+  const unsubLecturerGate = onSnapshot(doc(state.db, ...COLLECTIONS.LECTURER_GATE_DOC), (snap) => {
+    state.lecturerGate = snap.exists() ? snap.data() : null;
+    renderLecturerLinkUI();
+  });
+
+  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades, unsubLecturerGate);
 }
 
 function stopRealtimeListeners() {
@@ -1051,10 +1064,118 @@ async function turnOffLiveReviewSilently() {
       ...offPayload,
       updatedAt: serverTimestamp()
     });
+    await setDoc(doc(state.db, ...COLLECTIONS.LIVE_ANNOTATIONS_DOC), {
+      byMedia: {},
+      updatedAt: serverTimestamp()
+    });
     state.reviewUI.active = false;
   } catch {
     // ignore if doc doesn't exist yet
   }
+}
+
+function generateSecureLecturerToken() {
+  const bytes = new Uint8Array(16);
+  if (window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `lec_${hex}`;
+}
+
+function getLecturerBaseUrl() {
+  const url = new URL(window.location.href);
+  url.hash = "";
+  url.search = "";
+  if (url.pathname.endsWith("admin.html")) {
+    url.pathname = url.pathname.replace(/admin\.html$/, "lecturer.html");
+  } else if (!url.pathname.endsWith("/")) {
+    url.pathname = url.pathname.replace(/[^/]+$/, "lecturer.html");
+  } else {
+    url.pathname += "lecturer.html";
+  }
+  return url.toString();
+}
+
+function renderLecturerLinkUI() {
+  if (!els.lecturerUrlInput || !els.lecturerGateBadge) return;
+  const gate = state.lecturerGate;
+  if (!gate || !gate.token) {
+    els.lecturerGateBadge.textContent = "尚未產生";
+    els.lecturerGateBadge.className = "badge badge-neutral";
+    els.lecturerUrlInput.value = "";
+    els.btnToggleLecturerGate?.classList.add("hidden");
+    els.btnOpenLecturerUrl?.classList.add("hidden");
+    return;
+  }
+
+  const fullUrl = `${getLecturerBaseUrl()}?token=${encodeURIComponent(gate.token)}`;
+  els.lecturerUrlInput.value = fullUrl;
+  const enabled = Boolean(gate.enabled);
+  els.lecturerGateBadge.textContent = enabled ? "🟢 已啟用" : "⏸️ 已停用";
+  els.lecturerGateBadge.className = `badge ${enabled ? "badge-success" : "badge-warning"}`;
+
+  if (els.btnToggleLecturerGate) {
+    els.btnToggleLecturerGate.classList.remove("hidden");
+    els.btnToggleLecturerGate.textContent = enabled ? "⏸️ 停用連結" : "▶️ 重新啟用";
+  }
+  if (els.btnOpenLecturerUrl) {
+    els.btnOpenLecturerUrl.href = fullUrl;
+    els.btnOpenLecturerUrl.classList.toggle("hidden", !enabled);
+  }
+}
+
+function initLecturerLinkUI() {
+  els.btnRegenLecturerUrl?.addEventListener("click", async () => {
+    if (state.lecturerGate?.token) {
+      const ok = confirm("確定要重新產生「出題老師專屬連結」嗎？\n\n原本發出去的舊連結將會立即失效，確保下個月更換老師時權限隔離。");
+      if (!ok) return;
+    }
+    try {
+      const token = generateSecureLecturerToken();
+      await setDoc(doc(state.db, ...COLLECTIONS.LECTURER_GATE_DOC), {
+        token,
+        enabled: true,
+        updatedAt: serverTimestamp()
+      });
+      showToast("🔗 已產生全新的出題老師專屬獨立連結！可直接點「複製」傳給本月出題老師。");
+    } catch (err) {
+      showToast(`產生出題老師連結失敗：${err.message}`, "danger");
+    }
+  });
+
+  els.btnToggleLecturerGate?.addEventListener("click", async () => {
+    if (!state.lecturerGate?.token) return;
+    const nextEnabled = !state.lecturerGate.enabled;
+    try {
+      await setDoc(doc(state.db, ...COLLECTIONS.LECTURER_GATE_DOC), {
+        token: state.lecturerGate.token,
+        enabled: nextEnabled,
+        updatedAt: serverTimestamp()
+      });
+      showToast(nextEnabled ? "▶️ 已重新啟用出題老師獨立連結" : "⏸️ 已暫時停用出題老師獨立連結", nextEnabled ? "success" : "warning");
+    } catch (err) {
+      showToast(`切換連結狀態失敗：${err.message}`, "danger");
+    }
+  });
+
+  els.btnCopyLecturerUrl?.addEventListener("click", async () => {
+    const url = els.lecturerUrlInput?.value.trim();
+    if (!url) {
+      alert("請先點擊「🔗 產生／重新產生連結」！");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("📋 已複製出題老師專屬獨立連結！");
+    } catch {
+      els.lecturerUrlInput.select();
+      document.execCommand("copy");
+      showToast("📋 已複製出題老師專屬獨立連結！");
+    }
+  });
 }
 
 els.btnSaveBranding?.addEventListener("click", async () => {
@@ -3483,6 +3604,7 @@ function bootstrap() {
   state.db = db;
 
   initQrCodeUI();
+  initLecturerLinkUI();
   initAiImporterUI();
   initLiveReviewUI();
   initRosterUI();

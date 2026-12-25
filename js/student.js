@@ -20,6 +20,7 @@ import {
   serverTimestamp
 } from "./firebase-client.js";
 import { selectQuestionsForStudent, gradeEssayQuestion } from "./scoring.js";
+import { makeAnnotationKey, renderStrokesToCanvas } from "./annotation-canvas.js";
 
 const STORAGE_KEY_STUDENT_ID = "np_resident_exam_student_id";
 const STORAGE_KEY_ANSWERS_PREFIX = "np_resident_exam_answers_";
@@ -111,6 +112,7 @@ const els = {
   lightboxTitle: document.getElementById("lightbox-title"),
   lightboxViewport: document.getElementById("lightbox-viewport"),
   lightboxImg: document.getElementById("lightbox-img"),
+  lightboxAnnoCanvas: document.getElementById("lightbox-anno-canvas"),
   btnCloseLightbox: document.getElementById("btn-close-lightbox"),
   modalBlurWarning: document.getElementById("modal-blur-warning"),
   blurWarningMessage: document.getElementById("blur-warning-message"),
@@ -130,6 +132,9 @@ const state = {
   liveReview: null,
   lastLiveReviewSig: "",
   preferScoreOverLiveReview: false,
+  annotationsByMedia: {},
+  lightboxAnnoKey: "",
+  liveAnnotationsUnsubscribe: null,
   mediaCache: {}, // { [mediaId]: dataUrl }
   mediaFetching: new Set(),
   studentId: null,
@@ -241,9 +246,21 @@ function applyExamHeaderBranding(exam) {
 }
 
 // =========================================================
-// 臨床醫學影像載入與高倍率放大判讀 Lightbox
+// 臨床醫學影像載入、即時老師畫筆疊加與高倍率放大判讀 Lightbox
 // =========================================================
-function renderClinicalImagesPlaceholderHtml(images = []) {
+function redrawStudentAnnotationCanvases() {
+  document.querySelectorAll("canvas.annotation-overlay[data-anno-key]").forEach((canvas) => {
+    const key = canvas.dataset.annoKey;
+    const strokes = state.annotationsByMedia[key] || [];
+    renderStrokesToCanvas(canvas, strokes);
+  });
+  if (els.lightboxAnnoCanvas && els.modalImageLightbox && !els.modalImageLightbox.classList.contains("hidden")) {
+    const strokes = state.lightboxAnnoKey ? state.annotationsByMedia[state.lightboxAnnoKey] || [] : [];
+    renderStrokesToCanvas(els.lightboxAnnoCanvas, strokes);
+  }
+}
+
+function renderClinicalImagesPlaceholderHtml(images = [], questionIdForAnno = "") {
   if (!Array.isArray(images) || images.length === 0) return "";
   const cards = images
     .filter((img) => img && img.mediaId)
@@ -251,18 +268,28 @@ function renderClinicalImagesPlaceholderHtml(images = []) {
       const cachedUrl = state.mediaCache[img.mediaId] || "";
       const tag = img.tag || "臨床影像";
       const label = img.label || "";
+      const annoKey = questionIdForAnno ? makeAnnotationKey(questionIdForAnno, img.mediaId) : "";
+      const hasStrokes = annoKey && (state.annotationsByMedia[annoKey] || []).length > 0;
+      const imgInner = cachedUrl
+        ? annoKey
+          ? `<div class="annotatable-img-stage">
+               <img src="${cachedUrl}" alt="${escapeHtml(tag)}" />
+               <canvas class="annotation-overlay" data-anno-key="${escapeHtml(annoKey)}"></canvas>
+             </div>`
+          : `<img src="${cachedUrl}" alt="${escapeHtml(tag)}" />`
+        : `<div style="color:#94a3b8; font-size:0.86rem; padding:26px;">⏳ 正在載入臨床影像（${escapeHtml(tag)}）...</div>`;
+
       return `
-        <figure class="clinical-media-figure" data-media-id="${escapeHtml(img.mediaId)}" data-media-tag="${escapeHtml(tag)}" data-media-label="${escapeHtml(label)}">
+        <figure class="clinical-media-figure" data-media-id="${escapeHtml(img.mediaId)}" data-media-tag="${escapeHtml(tag)}" data-media-label="${escapeHtml(label)}" data-anno-key="${escapeHtml(annoKey)}">
           <div class="clinical-media-topbar">
-            <span class="clinical-media-tag">${escapeHtml(tag)}</span>
+            <div>
+              <span class="clinical-media-tag">${escapeHtml(tag)}</span>
+              ${hasStrokes ? `<span class="badge badge-live" style="margin-left:6px;">✏️ 老師標註同步中</span>` : ""}
+            </div>
             <span class="clinical-media-zoom-hint">🔍 點擊放大至 300% 判讀</span>
           </div>
           <div class="clinical-media-img-wrap">
-            ${
-              cachedUrl
-                ? `<img src="${cachedUrl}" alt="${escapeHtml(tag)}" />`
-                : `<div style="color:#94a3b8; font-size:0.86rem; padding:26px;">⏳ 正在載入臨床影像（${escapeHtml(tag)}）...</div>`
-            }
+            ${imgInner}
           </div>
           ${label ? `<figcaption class="clinical-media-caption">${escapeHtml(label)}</figcaption>` : ""}
         </figure>
@@ -278,23 +305,43 @@ async function hydrateClinicalMediaInContainer(containerEl) {
   const figures = Array.from(containerEl.querySelectorAll(".clinical-media-figure"));
   for (const fig of figures) {
     const mediaId = fig.dataset.mediaId;
+    const annoKey = fig.dataset.annoKey || "";
     if (!mediaId) continue;
 
-    // 綁定點擊放大檢視
     if (!fig.dataset.zoomBound) {
       fig.dataset.zoomBound = "1";
       fig.addEventListener("click", () => {
         const src = state.mediaCache[mediaId];
         if (!src) return;
-        openImageLightbox(src, fig.dataset.mediaTag || "臨床影像", fig.dataset.mediaLabel || "臨床影像放大檢視");
+        openImageLightbox(src, fig.dataset.mediaTag || "臨床影像", fig.dataset.mediaLabel || "臨床影像放大檢視", annoKey);
       });
     }
 
-    if (state.mediaCache[mediaId]) {
-      const wrap = fig.querySelector(".clinical-media-img-wrap");
-      if (wrap && !wrap.querySelector("img")) {
-        wrap.innerHTML = `<img src="${state.mediaCache[mediaId]}" alt="${escapeHtml(fig.dataset.mediaTag || "臨床影像")}" />`;
+    const injectImageIntoFig = (targetFig, dataUrl) => {
+      const wrap = targetFig.querySelector(".clinical-media-img-wrap");
+      const targetAnnoKey = targetFig.dataset.annoKey || "";
+      if (!wrap) return;
+      if (targetAnnoKey) {
+        if (!wrap.querySelector("img")) {
+          wrap.innerHTML = `<div class="annotatable-img-stage">
+            <img src="${dataUrl}" alt="${escapeHtml(targetFig.dataset.mediaTag || "臨床影像")}" />
+            <canvas class="annotation-overlay" data-anno-key="${escapeHtml(targetAnnoKey)}"></canvas>
+          </div>`;
+        }
+        const imgEl = wrap.querySelector("img");
+        const canvasEl = wrap.querySelector("canvas.annotation-overlay");
+        const draw = () => renderStrokesToCanvas(canvasEl, state.annotationsByMedia[targetAnnoKey] || []);
+        if (imgEl && canvasEl) {
+          if (imgEl.complete) setTimeout(draw, 30);
+          else imgEl.addEventListener("load", draw, { once: true });
+        }
+      } else if (!wrap.querySelector("img")) {
+        wrap.innerHTML = `<img src="${dataUrl}" alt="${escapeHtml(targetFig.dataset.mediaTag || "臨床影像")}" />`;
       }
+    };
+
+    if (state.mediaCache[mediaId]) {
+      injectImageIntoFig(fig, state.mediaCache[mediaId]);
       continue;
     }
 
@@ -306,10 +353,7 @@ async function hydrateClinicalMediaInContainer(containerEl) {
         if (snap.exists() && snap.data()?.dataUrl) {
           state.mediaCache[mediaId] = snap.data().dataUrl;
           document.querySelectorAll(`.clinical-media-figure[data-media-id="${CSS.escape(mediaId)}"]`).forEach((el) => {
-            const wrap = el.querySelector(".clinical-media-img-wrap");
-            if (wrap) {
-              wrap.innerHTML = `<img src="${state.mediaCache[mediaId]}" alt="${escapeHtml(el.dataset.mediaTag || "臨床影像")}" />`;
-            }
+            injectImageIntoFig(el, state.mediaCache[mediaId]);
           });
         }
       })
@@ -322,44 +366,59 @@ async function hydrateClinicalMediaInContainer(containerEl) {
   }
 }
 
-function openImageLightbox(src, tag = "臨床影像", title = "") {
+function openImageLightbox(src, tag = "臨床影像", title = "", annoKey = "") {
   if (!els.modalImageLightbox || !els.lightboxImg) return;
+  state.lightboxAnnoKey = annoKey || "";
   els.lightboxImg.src = src;
   els.lightboxTag.textContent = tag;
   els.lightboxTitle.textContent = title || `${tag} 高解析放大判讀`;
   setLightboxZoom(1);
   els.modalImageLightbox.classList.remove("hidden");
+  const drawLb = () => {
+    if (els.lightboxAnnoCanvas) {
+      renderStrokesToCanvas(
+        els.lightboxAnnoCanvas,
+        state.lightboxAnnoKey ? state.annotationsByMedia[state.lightboxAnnoKey] || [] : []
+      );
+    }
+  };
+  if (els.lightboxImg.complete) setTimeout(drawLb, 40);
+  else els.lightboxImg.addEventListener("load", drawLb, { once: true });
 }
 
 function setLightboxZoom(zoomFactor) {
   if (!els.lightboxImg) return;
   const z = Number(zoomFactor) || 1;
   if (z <= 1) {
-    els.lightboxImg.style.width = "92%";
+    els.lightboxImg.style.width = "92vw";
     els.lightboxImg.style.maxWidth = "1100px";
   } else {
     els.lightboxImg.style.maxWidth = "none";
-    els.lightboxImg.style.width = `${Math.round(z * 100)}%`;
+    els.lightboxImg.style.width = `${Math.round(z * 92)}vw`;
   }
   document.querySelectorAll(".btn-zoom-level").forEach((btn) => {
     const active = Number(btn.dataset.zoom) === z;
     btn.classList.toggle("btn-primary", active);
     btn.classList.toggle("btn-secondary", !active);
   });
+  setTimeout(redrawStudentAnnotationCanvases, 180);
 }
 
 function initLightboxEvents() {
   els.btnCloseLightbox?.addEventListener("click", () => {
     els.modalImageLightbox.classList.add("hidden");
+    state.lightboxAnnoKey = "";
   });
   els.modalImageLightbox?.addEventListener("click", (e) => {
     if (e.target === els.modalImageLightbox || e.target === els.lightboxViewport) {
       els.modalImageLightbox.classList.add("hidden");
+      state.lightboxAnnoKey = "";
     }
   });
   document.querySelectorAll(".btn-zoom-level").forEach((btn) => {
     btn.addEventListener("click", () => setLightboxZoom(Number(btn.dataset.zoom)));
   });
+  window.addEventListener("resize", redrawStudentAnnotationCanvases);
 }
 
 // =========================================================
@@ -984,26 +1043,40 @@ function isLiveReviewCurrentlyOpen() {
 }
 
 function subscribeLiveReview() {
-  if (!state.db || state.liveReviewUnsubscribe) return;
-  state.liveReviewUnsubscribe = onSnapshot(
-    doc(state.db, ...COLLECTIONS.LIVE_REVIEW_DOC),
-    (snap) => {
-      const data = snap.exists() ? snap.data() : null;
-      const newSig = data
-        ? `${data.active}_${data.mode}_${data.currentIndex}_${data.revealAnswer}_${data.showStats}`
-        : "none";
-      // 當老師在後台切換題號或公佈新答案時，自動將考生畫面切回同步講解！
-      if (data?.active && newSig !== state.lastLiveReviewSig) {
-        state.preferScoreOverLiveReview = false;
+  if (!state.db) return;
+  if (!state.liveReviewUnsubscribe) {
+    state.liveReviewUnsubscribe = onSnapshot(
+      doc(state.db, ...COLLECTIONS.LIVE_REVIEW_DOC),
+      (snap) => {
+        const data = snap.exists() ? snap.data() : null;
+        const newSig = data
+          ? `${data.active}_${data.mode}_${data.currentIndex}_${data.revealAnswer}_${data.showStats}`
+          : "none";
+        // 當老師在後台或獨立講解室切換題號或公佈新答案時，自動將考生畫面切回同步講解！
+        if (data?.active && newSig !== state.lastLiveReviewSig) {
+          state.preferScoreOverLiveReview = false;
+        }
+        state.lastLiveReviewSig = newSig;
+        state.liveReview = data;
+        evaluateCurrentScreen();
+      },
+      (err) => {
+        console.warn("監聽同步解答狀態略過：", err?.code || err?.message);
       }
-      state.lastLiveReviewSig = newSig;
-      state.liveReview = data;
-      evaluateCurrentScreen();
-    },
-    (err) => {
-      console.warn("監聽同步解答狀態略過：", err?.code || err?.message);
-    }
-  );
+    );
+  }
+  if (!state.liveAnnotationsUnsubscribe) {
+    state.liveAnnotationsUnsubscribe = onSnapshot(
+      doc(state.db, ...COLLECTIONS.LIVE_ANNOTATIONS_DOC),
+      (snap) => {
+        state.annotationsByMedia = snap.exists() && snap.data()?.byMedia ? snap.data().byMedia : {};
+        redrawStudentAnnotationCanvases();
+      },
+      (err) => {
+        console.warn("監聽即時畫筆標註略過：", err?.code || err?.message);
+      }
+    );
+  }
 }
 
 function renderSingleLiveReviewCard(q, totalQuestions) {
@@ -1011,7 +1084,7 @@ function renderSingleLiveReviewCard(q, totalQuestions) {
   const isMcq = q.type === "mcq";
   const myRawAns = state.submission?.answers?.[q.id];
   const hasSubmittedExam = state.submission?.status === "submitted";
-  const mediaHtml = renderClinicalImagesPlaceholderHtml(q.images);
+  const mediaHtml = renderClinicalImagesPlaceholderHtml(q.images, q.id);
 
   let myStatusBadge = "";
   if (hasSubmittedExam && q.revealed) {

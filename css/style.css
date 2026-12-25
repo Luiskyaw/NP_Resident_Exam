@@ -1361,3 +1361,136 @@ table.data-table tr.row-alert {
     font-size: 1.18rem;
   }
 }
+
+/* ===================================================
+   臨床影像即時畫筆標註（EKG / CXR / CT / MRI / 照片）
+   =================================================== */
+.annotatable-img-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.annotatable-img-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.annotatable-img-stage canvas.annotation-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.annotatable-img-stage canvas.annotation-overlay.drawing-enabled {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.annotation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.annotation-tool-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.anno-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.14s ease;
+}
+
+.anno-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.anno-btn.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.anno-color-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+  padding: 0;
+}
+
+.anno-color-dot.active {
+  transform: scale(1.18);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #0284c7;
+}
+
+.lightbox-stage-wrap {
+  position: relative;
+  display: inline-block;
+  margin: auto;
+  line-height: 0;
+}
+
+.lightbox-stage-wrap img {
+  display: block;
+  margin: 0;
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  transition: width 0.14s ease;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.lightbox-stage-wrap canvas.annotation-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.lightbox-stage-wrap canvas.annotation-overlay.drawing-enabled {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.lecturer-link-card {
+  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin-top: 14px;
+}
