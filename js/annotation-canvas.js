@@ -1,9 +1,10 @@
 /**
  * 臨床影像即時畫筆標註引擎（EKG / CXR / CT / MRI / 臨床照片）
- * - 使用標準化相對座標 (0..1)，確保投影機大螢幕與考生手機畫面筆跡位置 100% 精準對齊
+ * - 使用標準化相對座標 (0..1) 並以一維扁平數字陣列 pts: [x0, y0, x1, y1, ...] 儲存
+ *   （完全符合 Cloud Firestore 規範，避免巢狀陣列 [[x,y]] 導致寫入失敗！）
+ * - 落筆時鎖定 baseStrokes 快照並以 stroke.id 去重，確保箭頭／圈選拖曳只會產生單一精準圖形
  * - 支援滑鼠、觸控螢幕、Apple Pencil (Pointer Events)
- * - 支援 4 種臨床教學筆具：自由畫筆 (pen)、箭頭指標 (arrow)、圈選標記 (circle)、螢光標記 (highlighter)
- * - 同時提供「可繪製模式（老師／出題老師）」與「唯讀同步疊加模式（考生端）」
+ * - 支援 4 種筆具：自由畫筆 (pen)、箭頭指標 (arrow)、圈選標記 (circle)、螢光標記 (highlighter)
  */
 
 export const ANNOTATION_COLORS = [
@@ -33,18 +34,52 @@ export function makeAnnotationKey(questionId, mediaId) {
   return `${String(questionId || "").trim()}__${String(mediaId || "").trim()}`;
 }
 
-/**
- * 將座標點四捨五入至小數點後 4 位，壓縮 Firestore 傳輸體積
- */
 function roundCoord(v) {
   const clamped = Math.max(0, Math.min(1, Number(v) || 0));
   return Math.round(clamped * 10000) / 10000;
 }
 
 /**
- * 簡化單一筆劃的座標點，避免高速觸控產生過多冗餘點（保留曲線流暢度）
+ * 將任意格式（扁平陣列 [x0,y0,x1,y1] 或點陣列 [[x,y]] / [{x,y}]）轉為統一的點對陣列 [[x,y], ...]
  */
-export function simplifyPoints(points = [], minDist = 0.004, maxPoints = 220) {
+export function extractPointPairs(stroke) {
+  if (!stroke) return [];
+  if (Array.isArray(stroke.pts) && stroke.pts.length >= 4) {
+    const pairs = [];
+    for (let i = 0; i + 1 < stroke.pts.length; i += 2) {
+      pairs.push([roundCoord(stroke.pts[i]), roundCoord(stroke.pts[i + 1])]);
+    }
+    return pairs;
+  }
+  if (Array.isArray(stroke.points) && stroke.points.length >= 2) {
+    return stroke.points
+      .map((pt) => {
+        if (Array.isArray(pt) && pt.length >= 2) return [roundCoord(pt[0]), roundCoord(pt[1])];
+        if (pt && typeof pt === "object") return [roundCoord(pt.x), roundCoord(pt.y)];
+        return null;
+      })
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * 將點對陣列 [[x,y], ...] 轉成 Cloud Firestore 支援的一維扁平數字陣列 [x0, y0, x1, y1, ...]
+ */
+export function flattenPointPairs(pairs = []) {
+  const flat = [];
+  for (const pt of pairs) {
+    if (Array.isArray(pt) && pt.length >= 2) {
+      flat.push(roundCoord(pt[0]), roundCoord(pt[1]));
+    }
+  }
+  return flat;
+}
+
+/**
+ * 簡化單一筆劃的座標點，避免高速觸控產生過多冗餘點
+ */
+export function simplifyPoints(points = [], minDist = 0.004, maxPoints = 200) {
   if (!Array.isArray(points) || points.length <= 2) return points;
   const kept = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
@@ -58,7 +93,6 @@ export function simplifyPoints(points = [], minDist = 0.004, maxPoints = 220) {
   }
   kept.push(points[points.length - 1]);
   if (kept.length <= maxPoints) return kept;
-  // 等距抽樣上限保護
   const step = (kept.length - 1) / (maxPoints - 1);
   const sampled = [];
   for (let i = 0; i < maxPoints; i++) {
@@ -68,32 +102,42 @@ export function simplifyPoints(points = [], minDist = 0.004, maxPoints = 220) {
 }
 
 /**
- * 清理並驗證單一影像的筆劃陣列（供存進 Firestore 前使用，上限 80 筆劃）
+ * 清理、依 id 去重並轉換為 100% 符合 Firestore 規範（無巢狀陣列）的筆劃陣列
  */
 export function sanitizeStrokeList(strokes = []) {
   if (!Array.isArray(strokes)) return [];
-  return strokes
-    .filter((s) => s && Array.isArray(s.points) && s.points.length >= 2)
-    .slice(-80)
-    .map((s) => ({
-      id: String(s.id || `s_${Date.now()}`).slice(0, 40),
-      tool: ["pen", "arrow", "circle", "highlighter"].includes(s.tool) ? s.tool : "pen",
+  const byId = new Map();
+  let seq = 0;
+
+  for (const s of strokes) {
+    if (!s) continue;
+    const rawPairs = extractPointPairs(s);
+    if (rawPairs.length < 2) continue;
+    const tool = ["pen", "arrow", "circle", "highlighter"].includes(s.tool) ? s.tool : "pen";
+    const finalPairs =
+      tool === "arrow" || tool === "circle"
+        ? [rawPairs[0], rawPairs[rawPairs.length - 1]]
+        : simplifyPoints(rawPairs, 0.0035, 180);
+
+    const id = String(s.id || `s_${Date.now()}_${seq++}`).slice(0, 48);
+    byId.set(id, {
+      id,
+      tool,
       color: typeof s.color === "string" && /^#[0-9a-fA-F]{6}$/.test(s.color) ? s.color : "#ef4444",
       width: Math.max(0.002, Math.min(0.03, Number(s.width) || 0.006)),
-      points: simplifyPoints(
-        s.points.map((pt) => [roundCoord(pt[0]), roundCoord(pt[1])]),
-        0.0035,
-        200
-      )
-    }));
+      pts: flattenPointPairs(finalPairs)
+    });
+  }
+
+  return Array.from(byId.values()).slice(-80);
 }
 
 /**
  * 在指定 Canvas 2D Context 上繪製單一筆劃
  */
 export function drawSingleStroke(ctx, stroke, width, height) {
-  if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) return;
-  const pts = stroke.points;
+  const pts = extractPointPairs(stroke);
+  if (pts.length < 2) return;
   const lineW = Math.max(2, (Number(stroke.width) || 0.006) * Math.max(width, height));
 
   ctx.save();
@@ -116,17 +160,21 @@ export function drawSingleStroke(ctx, stroke, width, height) {
     const startY = pts[0][1] * height;
     const endX = pts[pts.length - 1][0] * width;
     const endY = pts[pts.length - 1][1] * height;
+    const dist = Math.hypot(endX - startX, endY - startY);
+    if (dist < 4) {
+      ctx.restore();
+      return;
+    }
     const angle = Math.atan2(endY - startY, endX - startX);
-    const headLen = Math.max(14, lineW * 4.2);
+    const headLen = Math.max(14, Math.min(dist * 0.45, lineW * 4.2));
 
     ctx.lineWidth = lineW;
-    // 外框微陰影讓紅/黃箭頭在任何底色都清楚
     ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
     ctx.shadowBlur = 3;
 
     ctx.beginPath();
     ctx.moveTo(startX, startY);
-    ctx.lineTo(endX, endY);
+    ctx.lineTo(endX - headLen * 0.55 * Math.cos(angle), endY - headLen * 0.55 * Math.sin(angle));
     ctx.stroke();
 
     ctx.beginPath();
@@ -144,6 +192,10 @@ export function drawSingleStroke(ctx, stroke, width, height) {
     const cy = (y1 + y2) / 2;
     const rx = Math.abs(x2 - x1) / 2;
     const ry = Math.abs(y2 - y1) / 2;
+    if (rx < 2 && ry < 2) {
+      ctx.restore();
+      return;
+    }
 
     ctx.lineWidth = lineW;
     ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
@@ -152,7 +204,6 @@ export function drawSingleStroke(ctx, stroke, width, height) {
     ctx.ellipse(cx, cy, Math.max(2, rx), Math.max(2, ry), 0, 0, Math.PI * 2);
     ctx.stroke();
   } else {
-    // 自由畫筆 (pen)
     ctx.lineWidth = lineW;
     ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
     ctx.shadowBlur = 2;
@@ -173,8 +224,9 @@ export function drawSingleStroke(ctx, stroke, width, height) {
 export function renderStrokesToCanvas(canvas, strokes = [], draftStroke = null) {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
-  const cssW = Math.max(1, Math.round(rect.width));
-  const cssH = Math.max(1, Math.round(rect.height));
+  if (rect.width < 2 || rect.height < 2) return;
+  const cssW = Math.round(rect.width);
+  const cssH = Math.round(rect.height);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const targetW = Math.round(cssW * dpr);
   const targetH = Math.round(cssH * dpr);
@@ -197,17 +249,14 @@ export function renderStrokesToCanvas(canvas, strokes = [], draftStroke = null) 
 
 /**
  * 將互動式畫筆綁定到指定 <canvas> 上（供老師／出題老師在影像上即時標註）
- * @param {HTMLCanvasElement} canvas
- * @param {Object} opts
- * @param {() => Array} opts.getStrokes 取得目前此圖筆劃陣列
- * @param {() => { enabled: boolean, tool: string, color: string, width: number }} opts.getBrush 取得目前畫筆設定
- * @param {(nextStrokes: Array, isFinal: boolean) => void} opts.onChange 筆劃更新回呼（含節流同步）
+ * - 落筆時以 baseStrokes 鎖定既有筆劃，拖曳過程中只更新同一筆 currentStroke（絕不重複產生多個箭頭或圓圈）
  */
 export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onChange }) {
   if (!canvas) return () => {};
 
   let isDrawing = false;
   let activePointerId = null;
+  let baseStrokes = [];
   let currentStroke = null;
   let lastSyncMs = 0;
 
@@ -226,6 +275,7 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
     e.stopPropagation();
 
     isDrawing = true;
+    canvas.dataset.isDrawing = "1";
     activePointerId = e.pointerId;
     try {
       canvas.setPointerCapture(e.pointerId);
@@ -233,6 +283,8 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
       // ignore
     }
 
+    // 鎖定落筆前的既有筆劃快照，拖曳更新時永遠只附加這 1 筆 currentStroke
+    baseStrokes = sanitizeStrokeList(getStrokes() || []);
     const pt = getNormalizedPoint(e);
     currentStroke = {
       id: `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -241,7 +293,7 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
       width: Number(brush.width) || 0.006,
       points: [pt, pt]
     };
-    renderStrokesToCanvas(canvas, getStrokes(), currentStroke);
+    renderStrokesToCanvas(canvas, baseStrokes, currentStroke);
   };
 
   const handlePointerMove = (e) => {
@@ -255,18 +307,18 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
       const prev = currentStroke.points[currentStroke.points.length - 1];
       const dx = pt[0] - prev[0];
       const dy = pt[1] - prev[1];
-      if (dx * dx + dy * dy >= 0.000009) {
+      if (dx * dx + dy * dy >= 0.000012) {
         currentStroke.points.push(pt);
       }
     }
 
-    renderStrokesToCanvas(canvas, getStrokes(), currentStroke);
+    renderStrokesToCanvas(canvas, baseStrokes, currentStroke);
 
-    // 每 220ms 節流推播一次「正在畫」的筆劃，讓考生手機幾乎即時看到老師筆跡！
+    // 節流推播（自由畫筆／螢光筆每 250ms 同步一次；箭頭與圓圈使用同一 stroke.id 覆蓋更新，絕不重複！）
     const now = Date.now();
-    if (now - lastSyncMs >= 220) {
+    if (now - lastSyncMs >= 250) {
       lastSyncMs = now;
-      const previewList = sanitizeStrokeList([...getStrokes(), currentStroke]);
+      const previewList = sanitizeStrokeList([...baseStrokes, currentStroke]);
       onChange(previewList, false);
     }
   };
@@ -274,17 +326,29 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
   const finishStroke = (e) => {
     if (!isDrawing || (e && e.pointerId !== activePointerId)) return;
     isDrawing = false;
+    delete canvas.dataset.isDrawing;
     activePointerId = null;
     const finished = currentStroke;
+    const snapshotBase = baseStrokes;
     currentStroke = null;
+    baseStrokes = [];
 
     if (finished && finished.points.length >= 2) {
-      const nextList = sanitizeStrokeList([...getStrokes(), finished]);
-      renderStrokesToCanvas(canvas, nextList, null);
-      onChange(nextList, true);
-    } else {
-      renderStrokesToCanvas(canvas, getStrokes(), null);
+      const p0 = finished.points[0];
+      const pEnd = finished.points[finished.points.length - 1];
+      const movedEnough =
+        finished.tool === "pen" || finished.tool === "highlighter"
+          ? finished.points.length >= 2
+          : Math.hypot(pEnd[0] - p0[0], pEnd[1] - p0[1]) >= 0.008;
+
+      if (movedEnough) {
+        const nextList = sanitizeStrokeList([...snapshotBase, finished]);
+        renderStrokesToCanvas(canvas, nextList, null);
+        onChange(nextList, true);
+        return;
+      }
     }
+    renderStrokesToCanvas(canvas, snapshotBase, null);
   };
 
   canvas.addEventListener("pointerdown", handlePointerDown);
@@ -293,6 +357,7 @@ export function attachInteractiveAnnotator(canvas, { getStrokes, getBrush, onCha
   canvas.addEventListener("pointercancel", finishStroke);
 
   return () => {
+    delete canvas.dataset.isDrawing;
     canvas.removeEventListener("pointerdown", handlePointerDown);
     canvas.removeEventListener("pointermove", handlePointerMove);
     canvas.removeEventListener("pointerup", finishStroke);

@@ -253,6 +253,11 @@ function redrawStudentAnnotationCanvases() {
     const key = canvas.dataset.annoKey;
     const strokes = state.annotationsByMedia[key] || [];
     renderStrokesToCanvas(canvas, strokes);
+    const fig = canvas.closest(".clinical-media-figure");
+    const badge = fig?.querySelector(".student-anno-live-badge");
+    if (badge) {
+      badge.classList.toggle("hidden", strokes.length === 0);
+    }
   });
   if (els.lightboxAnnoCanvas && els.modalImageLightbox && !els.modalImageLightbox.classList.contains("hidden")) {
     const strokes = state.lightboxAnnoKey ? state.annotationsByMedia[state.lightboxAnnoKey] || [] : [];
@@ -284,7 +289,7 @@ function renderClinicalImagesPlaceholderHtml(images = [], questionIdForAnno = ""
           <div class="clinical-media-topbar">
             <div>
               <span class="clinical-media-tag">${escapeHtml(tag)}</span>
-              ${hasStrokes ? `<span class="badge badge-live" style="margin-left:6px;">✏️ 老師標註同步中</span>` : ""}
+              ${annoKey ? `<span class="badge badge-live student-anno-live-badge ${hasStrokes ? "" : "hidden"}" style="margin-left:6px;">✏️ 老師標註同步中</span>` : ""}
             </div>
             <span class="clinical-media-zoom-hint">🔍 點擊放大至 300% 判讀</span>
           </div>
@@ -330,10 +335,19 @@ async function hydrateClinicalMediaInContainer(containerEl) {
         }
         const imgEl = wrap.querySelector("img");
         const canvasEl = wrap.querySelector("canvas.annotation-overlay");
-        const draw = () => renderStrokesToCanvas(canvasEl, state.annotationsByMedia[targetAnnoKey] || []);
+        const draw = () => {
+          renderStrokesToCanvas(canvasEl, state.annotationsByMedia[targetAnnoKey] || []);
+        };
         if (imgEl && canvasEl) {
-          if (imgEl.complete) setTimeout(draw, 30);
-          else imgEl.addEventListener("load", draw, { once: true });
+          if (imgEl.complete && imgEl.naturalWidth > 0) {
+            requestAnimationFrame(draw);
+            setTimeout(draw, 90);
+          } else {
+            imgEl.addEventListener("load", () => {
+              requestAnimationFrame(draw);
+              setTimeout(draw, 90);
+            }, { once: true });
+          }
         }
       } else if (!wrap.querySelector("img")) {
         wrap.innerHTML = `<img src="${dataUrl}" alt="${escapeHtml(targetFig.dataset.mediaTag || "臨床影像")}" />`;
@@ -1256,6 +1270,8 @@ function renderLiveReviewView() {
   }
 
   hydrateClinicalMediaInContainer(els.liveReviewQuestionsWrap);
+  requestAnimationFrame(redrawStudentAnnotationCanvases);
+  setTimeout(redrawStudentAnnotationCanvases, 120);
 }
 
 // =========================================================

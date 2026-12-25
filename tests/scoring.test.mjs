@@ -265,7 +265,7 @@ test("buildLiveReviewPayload 測驗後同步解答系統：關閉時零資料、
   assert.equal(allOpen.allQuestions[1].referenceAnswer.includes("Norepinephrine"), true);
 });
 
-test("annotation-canvas 臨床影像畫筆座標正規化、簡化與筆劃過濾", () => {
+test("annotation-canvas 臨床影像畫筆扁平座標（無巢狀陣列）與同 ID 去重防重複箭頭", () => {
   assert.equal(makeAnnotationKey("q_1", "media_cxr_1"), "q_1__media_cxr_1");
 
   const simplified = simplifyPoints([
@@ -278,7 +278,14 @@ test("annotation-canvas 臨床影像畫筆座標正規化、簡化與筆劃過�
 
   const cleaned = sanitizeStrokeList([
     {
-      id: "s1",
+      id: "s_arrow_1",
+      tool: "arrow",
+      color: "#ef4444",
+      width: 0.006,
+      points: [[-0.2, 0.5], [0.4, 0.6]]
+    },
+    {
+      id: "s_arrow_1", // 同一筆箭頭拖曳中更新，必須去重只留最新 1 筆！
       tool: "arrow",
       color: "#ef4444",
       width: 0.006,
@@ -288,6 +295,8 @@ test("annotation-canvas 臨床影像畫筆座標正規化、簡化與筆劃過�
   ]);
   assert.equal(cleaned.length, 1);
   assert.equal(cleaned[0].tool, "arrow");
-  assert.deepEqual(cleaned[0].points[0], [0, 0.5]);
-  assert.deepEqual(cleaned[0].points[1], [1, 0.75]);
+  // 確認輸出為一維扁平數字陣列 pts（完全不含 Firestore 禁止的巢狀陣列）
+  assert.deepEqual(cleaned[0].pts, [0, 0.5, 1, 0.75]);
+  assert.equal(cleaned[0].pts.every((v) => typeof v === "number"), true);
+  assert.equal("points" in cleaned[0], false);
 });

@@ -645,7 +645,7 @@
     class="hidden"
   />
 
-  <!-- 臨床影像高倍率放大判讀 Lightbox Modal -->
+  <!-- 臨床影像高倍率放大判讀＋畫筆標註 Lightbox Modal -->
   <div id="modal-image-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true">
     <div class="lightbox-toolbar">
       <div>
@@ -653,6 +653,19 @@
         <strong id="lightbox-title" style="margin-left:8px; font-size:0.95rem;">EKG / CXR 放大檢視</strong>
       </div>
       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <div id="lb-anno-tools" class="annotation-tool-group hidden">
+          <button type="button" id="lb-toggle-draw" class="anno-btn active">✏️ 畫筆標註：開</button>
+          <button type="button" class="anno-btn lb-tool-btn active" data-tool="pen">✏️ 畫筆</button>
+          <button type="button" class="anno-btn lb-tool-btn" data-tool="arrow">➔ 箭頭</button>
+          <button type="button" class="anno-btn lb-tool-btn" data-tool="circle">⭕ 圈選</button>
+          <button type="button" class="anno-btn lb-tool-btn" data-tool="highlighter">🖍️ 螢光</button>
+          <button type="button" class="anno-color-dot lb-color-btn active" data-color="#ef4444" style="background:#ef4444;" title="紅筆"></button>
+          <button type="button" class="anno-color-dot lb-color-btn" data-color="#facc15" style="background:#facc15;" title="黃筆"></button>
+          <button type="button" class="anno-color-dot lb-color-btn" data-color="#22d3ee" style="background:#22d3ee;" title="青藍"></button>
+          <button type="button" class="anno-color-dot lb-color-btn" data-color="#4ade80" style="background:#4ade80;" title="亮綠"></button>
+          <button type="button" id="lb-undo-btn" class="anno-btn">↩️ 復原</button>
+          <button type="button" id="lb-clear-btn" class="anno-btn" style="border-color:#f87171; color:#fca5a5;">🗑️ 清除</button>
+        </div>
         <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1">100%</button>
         <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="1.5">150%</button>
         <button type="button" class="btn btn-secondary btn-sm btn-zoom-level" data-zoom="2.2">220%</button>
@@ -661,7 +674,10 @@
       </div>
     </div>
     <div id="lightbox-viewport" class="lightbox-viewport">
-      <img id="lightbox-img" src="" alt="臨床醫學影像放大檢視" style="width: 92%; max-width: 1100px;" />
+      <div class="lightbox-stage-wrap">
+        <img id="lightbox-img" src="" alt="臨床醫學影像放大檢視" style="width: 92vw; max-width: 1100px;" />
+        <canvas id="lightbox-anno-canvas" class="annotation-overlay"></canvas>
+      </div>
     </div>
   </div>
 

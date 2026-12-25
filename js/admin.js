@@ -44,6 +44,15 @@ import {
   createSampleCxrDataUrl,
   generateMediaId
 } from "./media-utils.js";
+import {
+  ANNOTATION_COLORS,
+  ANNOTATION_TOOLS,
+  ANNOTATION_WIDTHS,
+  makeAnnotationKey,
+  sanitizeStrokeList,
+  renderStrokesToCanvas,
+  attachInteractiveAnnotator
+} from "./annotation-canvas.js";
 
 const STORAGE_KEY_GEMINI = "np_resident_exam_teacher_gemini_key";
 const STORAGE_KEY_FULL_BANK = "np_resident_exam_teacher_full_bank_v1";
@@ -79,6 +88,16 @@ const state = {
     revealAnswer: true,
     showStats: true
   },
+  annotationsByMedia: {},
+  brush: {
+    enabled: true,
+    tool: "pen",
+    color: "#ef4444",
+    width: 0.006
+  },
+  lightboxMediaKey: "",
+  lightboxAnnotatorCleanup: null,
+  stageAnnotatorCleanups: [],
   lecturerGate: null,
   unsubscribes: []
 };
@@ -231,6 +250,11 @@ const els = {
   lightboxTitle: document.getElementById("lightbox-title"),
   lightboxViewport: document.getElementById("lightbox-viewport"),
   lightboxImg: document.getElementById("lightbox-img"),
+  lightboxAnnoCanvas: document.getElementById("lightbox-anno-canvas"),
+  lbAnnoTools: document.getElementById("lb-anno-tools"),
+  lbToggleDraw: document.getElementById("lb-toggle-draw"),
+  lbUndoBtn: document.getElementById("lb-undo-btn"),
+  lbClearBtn: document.getElementById("lb-clear-btn"),
   btnCloseLightbox: document.getElementById("btn-close-lightbox"),
   modalQrFullscreen: document.getElementById("modal-qr-fullscreen"),
   qrModalTitle: document.getElementById("qr-modal-title"),
@@ -344,46 +368,165 @@ function applyAdminHeaderBranding(branding) {
 }
 
 // =========================================================
-// 臨床影像快取、雲端載入與 300% Lightbox 檢視器
+// 臨床影像快取、雲端載入、即時畫筆標註與 300% Lightbox 檢視器
 // =========================================================
-function openImageLightbox(src, tag = "臨床影像", title = "") {
+function redrawAdminAnnotationCanvases() {
+  els.reviewStageContainer?.querySelectorAll("canvas.annotation-overlay[data-anno-key]").forEach((canvas) => {
+    if (canvas.dataset.isDrawing === "1") return;
+    const key = canvas.dataset.annoKey;
+    renderStrokesToCanvas(canvas, state.annotationsByMedia[key] || []);
+  });
+  if (
+    state.lightboxMediaKey &&
+    els.lightboxAnnoCanvas &&
+    els.lightboxAnnoCanvas.dataset.isDrawing !== "1" &&
+    els.modalImageLightbox &&
+    !els.modalImageLightbox.classList.contains("hidden")
+  ) {
+    renderStrokesToCanvas(els.lightboxAnnoCanvas, state.annotationsByMedia[state.lightboxMediaKey] || []);
+  }
+}
+
+async function pushAnnotationsToCloud() {
+  if (state.exam?.status !== "ended") {
+    return;
+  }
+  try {
+    await setDoc(doc(state.db, ...COLLECTIONS.LIVE_ANNOTATIONS_DOC), {
+      byMedia: state.annotationsByMedia || {},
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    console.warn("同步臨床影像畫筆筆跡失敗：", err);
+    showToast(`畫筆同步雲端失敗：${err.message}`, "danger");
+  }
+}
+
+function openImageLightbox(src, tag = "臨床影像", title = "", annoKey = "") {
   if (!src || !els.modalImageLightbox || !els.lightboxImg) return;
+  state.lightboxMediaKey = annoKey || "";
   els.lightboxImg.src = src;
   els.lightboxTag.textContent = tag;
   els.lightboxTitle.textContent = title || `${tag} 高解析放大判讀`;
   setLightboxZoom(1);
+
+  if (state.lightboxAnnotatorCleanup) {
+    state.lightboxAnnotatorCleanup();
+    state.lightboxAnnotatorCleanup = null;
+  }
+
+  const canAnnotate = Boolean(annoKey);
+  els.lbAnnoTools?.classList.toggle("hidden", !canAnnotate);
+  if (els.lightboxAnnoCanvas) {
+    els.lightboxAnnoCanvas.classList.toggle("drawing-enabled", canAnnotate && state.brush.enabled);
+  }
+
   els.modalImageLightbox.classList.remove("hidden");
+
+  if (canAnnotate && els.lightboxAnnoCanvas) {
+    const syncLb = () => renderStrokesToCanvas(els.lightboxAnnoCanvas, state.annotationsByMedia[annoKey] || []);
+    if (els.lightboxImg.complete) setTimeout(syncLb, 40);
+    else els.lightboxImg.addEventListener("load", syncLb, { once: true });
+
+    state.lightboxAnnotatorCleanup = attachInteractiveAnnotator(els.lightboxAnnoCanvas, {
+      getStrokes: () => state.annotationsByMedia[annoKey] || [],
+      getBrush: () => state.brush,
+      onChange: (nextStrokes) => {
+        state.annotationsByMedia[annoKey] = sanitizeStrokeList(nextStrokes);
+        redrawAdminAnnotationCanvases();
+        pushAnnotationsToCloud();
+      }
+    });
+  } else if (els.lightboxAnnoCanvas) {
+    const ctx = els.lightboxAnnoCanvas.getContext("2d");
+    ctx?.clearRect(0, 0, els.lightboxAnnoCanvas.width, els.lightboxAnnoCanvas.height);
+  }
 }
 
 function setLightboxZoom(zoomFactor) {
   if (!els.lightboxImg) return;
   const z = Number(zoomFactor) || 1;
   if (z <= 1) {
-    els.lightboxImg.style.width = "92%";
+    els.lightboxImg.style.width = "92vw";
     els.lightboxImg.style.maxWidth = "1100px";
   } else {
     els.lightboxImg.style.maxWidth = "none";
-    els.lightboxImg.style.width = `${Math.round(z * 100)}%`;
+    els.lightboxImg.style.width = `${Math.round(z * 92)}vw`;
   }
   document.querySelectorAll(".btn-zoom-level").forEach((btn) => {
     const active = Number(btn.dataset.zoom) === z;
     btn.classList.toggle("btn-primary", active);
     btn.classList.toggle("btn-secondary", !active);
   });
+  setTimeout(redrawAdminAnnotationCanvases, 180);
 }
 
 function initLightboxUI() {
   els.btnCloseLightbox?.addEventListener("click", () => {
     els.modalImageLightbox.classList.add("hidden");
+    state.lightboxMediaKey = "";
+    redrawAdminAnnotationCanvases();
   });
   els.modalImageLightbox?.addEventListener("click", (e) => {
     if (e.target === els.modalImageLightbox || e.target === els.lightboxViewport) {
       els.modalImageLightbox.classList.add("hidden");
+      state.lightboxMediaKey = "";
+      redrawAdminAnnotationCanvases();
     }
   });
   document.querySelectorAll(".btn-zoom-level").forEach((btn) => {
     btn.addEventListener("click", () => setLightboxZoom(Number(btn.dataset.zoom)));
   });
+
+  const syncLbBrushUI = () => {
+    if (els.lbToggleDraw) {
+      els.lbToggleDraw.classList.toggle("active", state.brush.enabled);
+      els.lbToggleDraw.textContent = state.brush.enabled ? "✏️ 畫筆標註：開" : "✏️ 畫筆標註：關";
+    }
+    if (els.lightboxAnnoCanvas) {
+      els.lightboxAnnoCanvas.classList.toggle("drawing-enabled", Boolean(state.lightboxMediaKey) && state.brush.enabled);
+    }
+    document.querySelectorAll(".lb-tool-btn").forEach((b) => b.classList.toggle("active", b.dataset.tool === state.brush.tool));
+    document.querySelectorAll(".lb-color-btn").forEach((b) => b.classList.toggle("active", b.dataset.color === state.brush.color));
+  };
+
+  els.lbToggleDraw?.addEventListener("click", () => {
+    state.brush.enabled = !state.brush.enabled;
+    syncLbBrushUI();
+  });
+  document.querySelectorAll(".lb-tool-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.tool = b.dataset.tool;
+      state.brush.enabled = true;
+      syncLbBrushUI();
+    });
+  });
+  document.querySelectorAll(".lb-color-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.color = b.dataset.color;
+      state.brush.enabled = true;
+      syncLbBrushUI();
+    });
+  });
+  els.lbUndoBtn?.addEventListener("click", async () => {
+    const key = state.lightboxMediaKey;
+    if (!key) return;
+    const list = [...(state.annotationsByMedia[key] || [])];
+    if (list.length === 0) return;
+    list.pop();
+    state.annotationsByMedia[key] = list;
+    redrawAdminAnnotationCanvases();
+    await pushAnnotationsToCloud();
+  });
+  els.lbClearBtn?.addEventListener("click", async () => {
+    const key = state.lightboxMediaKey;
+    if (!key) return;
+    state.annotationsByMedia[key] = [];
+    redrawAdminAnnotationCanvases();
+    await pushAnnotationsToCloud();
+  });
+
+  window.addEventListener("resize", redrawAdminAnnotationCanvases);
 }
 
 function getMediaDataUrl(imgRef) {
@@ -629,7 +772,13 @@ function startRealtimeListeners() {
     renderLecturerLinkUI();
   });
 
-  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades, unsubLecturerGate);
+  // 7. 監聽臨床影像即時畫筆標註 exam_public/live_annotations
+  const unsubAnnotations = onSnapshot(doc(state.db, ...COLLECTIONS.LIVE_ANNOTATIONS_DOC), (snap) => {
+    state.annotationsByMedia = snap.exists() && snap.data()?.byMedia ? snap.data().byMedia : {};
+    redrawAdminAnnotationCanvases();
+  });
+
+  state.unsubscribes.push(unsubExam, unsubReview, unsubSubs, unsubGrades, unsubLecturerGate, unsubAnnotations);
 }
 
 function stopRealtimeListeners() {
@@ -2659,7 +2808,12 @@ function renderLiveReviewAdminUI() {
     ? "🙈 暫時隱藏答案與詳解（讓學員先看題搶答）"
     : "✅ 公佈本題標準答案與詳解（同步至考生畫面）";
 
-  // 渲染當前講解題目講台卡片
+  // 渲染當前講解題目講台卡片（含即時畫筆標註功能）
+  state.stageAnnotatorCleanups.forEach((fn) => {
+    try { fn(); } catch { /* ignore */ }
+  });
+  state.stageAnnotatorCleanups = [];
+
   const q = pool[state.reviewUI.currentIndex];
   const st = statsMap[q.id];
   const isMcq = q.type === "mcq";
@@ -2667,22 +2821,58 @@ function renderLiveReviewAdminUI() {
 
   const imagesHtml = (q.images || [])
     .map((img, mIdx) => {
+      const mid = img.mediaId || img.id || `m_${mIdx}`;
       const src = getMediaDataUrl(img);
+      const annoKey = makeAnnotationKey(q.id, mid);
+      const strokeCount = (state.annotationsByMedia[annoKey] || []).length;
+
+      const toolBtns = ANNOTATION_TOOLS.map(
+        (t) => `<button type="button" class="anno-btn stage-tool-btn ${state.brush.tool === t.value ? "active" : ""}" data-tool="${t.value}">${t.label}</button>`
+      ).join("");
+      const colorDots = ANNOTATION_COLORS.map(
+        (c) => `<button type="button" class="anno-color-dot stage-color-btn ${state.brush.color === c.value ? "active" : ""}" data-color="${c.value}" style="background:${c.value};" title="${c.label}"></button>`
+      ).join("");
+      const widthBtns = ANNOTATION_WIDTHS.map(
+        (w) => `<button type="button" class="anno-btn stage-width-btn ${state.brush.width === w.value ? "active" : ""}" data-width="${w.value}">${w.label}</button>`
+      ).join("");
+
       return `
-        <figure class="clinical-media-figure admin-review-media" data-midx="${mIdx}">
+        <div class="clinical-media-figure" style="cursor:default; margin-bottom:14px;">
           <div class="clinical-media-topbar">
-            <span class="clinical-media-tag">${escapeHtml(img.tag || "臨床影像")}</span>
-            <span class="clinical-media-zoom-hint">🔍 點擊放大至 300% 投影講解</span>
+            <div>
+              <span class="clinical-media-tag">${escapeHtml(img.tag || "臨床影像")}</span>
+              ${img.label ? `<span style="margin-left:8px; font-weight:600;">${escapeHtml(img.label)}</span>` : ""}
+              ${strokeCount > 0 ? `<span class="badge badge-live" style="margin-left:8px;">✏️ 已標註 ${strokeCount} 筆（考生同步可見）</span>` : ""}
+            </div>
+            <button type="button" class="anno-btn btn-open-admin-anno-lightbox" data-midx="${mIdx}" data-anno-key="${escapeHtml(annoKey)}">
+              🔍 全螢幕放大標註
+            </button>
           </div>
-          <div class="clinical-media-img-wrap">
+          <div style="background:#0f172a; text-align:center; padding:8px;">
             ${
               src
-                ? `<img src="${src}" alt="${escapeHtml(img.tag || "臨床影像")}" />`
+                ? `<div class="annotatable-img-stage">
+                     <img src="${src}" alt="${escapeHtml(img.tag || "臨床影像")}" />
+                     <canvas class="annotation-overlay ${state.brush.enabled ? "drawing-enabled" : ""}" data-anno-key="${escapeHtml(annoKey)}"></canvas>
+                   </div>`
                 : `<div style="color:#94a3b8; padding:24px;">載入臨床影像中...</div>`
             }
           </div>
-          ${img.label ? `<figcaption class="clinical-media-caption">${escapeHtml(img.label)}</figcaption>` : ""}
-        </figure>
+          <div class="annotation-toolbar">
+            <div class="annotation-tool-group">
+              <button type="button" class="anno-btn stage-toggle-draw ${state.brush.enabled ? "active" : ""}">
+                ${state.brush.enabled ? "✏️ 畫筆標註：開" : "✏️ 畫筆標註：關"}
+              </button>
+              ${toolBtns}
+            </div>
+            <div class="annotation-tool-group">
+              ${colorDots}
+              ${widthBtns}
+              <button type="button" class="anno-btn stage-undo-btn" data-anno-key="${escapeHtml(annoKey)}">↩️ 復原</button>
+              <button type="button" class="anno-btn stage-clear-btn" data-anno-key="${escapeHtml(annoKey)}" style="border-color:#f87171; color:#fca5a5;">🗑️ 清除筆跡</button>
+            </div>
+          </div>
+        </div>
       `;
     })
     .join("");
@@ -2756,7 +2946,7 @@ function renderLiveReviewAdminUI() {
       </div>
 
       <p class="question-stem" style="font-size:1.14rem;">${escapeHtml(q.stem)}</p>
-      ${imagesHtml ? `<div class="clinical-media-grid">${imagesHtml}</div>` : ""}
+      ${imagesHtml}
       ${bodyHtml}
 
       ${
@@ -2783,12 +2973,96 @@ function renderLiveReviewAdminUI() {
     </article>
   `;
 
-  els.reviewStageContainer.querySelectorAll(".admin-review-media").forEach((fig) => {
-    fig.addEventListener("click", () => {
-      const img = q.images?.[Number(fig.dataset.midx)];
-      const src = getMediaDataUrl(img);
-      if (src) openImageLightbox(src, img.tag || "臨床影像", img.label);
+  // 綁定管理後台解答區的臨床影像畫筆工具列與互動式 Canvas
+  const syncAdminStageToolsUI = () => {
+    els.reviewStageContainer.querySelectorAll(".stage-toggle-draw").forEach((b) => {
+      b.classList.toggle("active", state.brush.enabled);
+      b.textContent = state.brush.enabled ? "✏️ 畫筆標註：開" : "✏️ 畫筆標註：關";
     });
+    els.reviewStageContainer.querySelectorAll(".stage-tool-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tool === state.brush.tool);
+    });
+    els.reviewStageContainer.querySelectorAll(".stage-color-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.color === state.brush.color);
+    });
+    els.reviewStageContainer.querySelectorAll(".stage-width-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.width) === state.brush.width);
+    });
+    els.reviewStageContainer.querySelectorAll("canvas.annotation-overlay").forEach((c) => {
+      c.classList.toggle("drawing-enabled", state.brush.enabled);
+    });
+  };
+
+  els.reviewStageContainer.querySelectorAll(".stage-toggle-draw").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.enabled = !state.brush.enabled;
+      syncAdminStageToolsUI();
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".stage-tool-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.tool = b.dataset.tool;
+      state.brush.enabled = true;
+      syncAdminStageToolsUI();
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".stage-color-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.color = b.dataset.color;
+      state.brush.enabled = true;
+      syncAdminStageToolsUI();
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".stage-width-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.brush.width = Number(b.dataset.width);
+      syncAdminStageToolsUI();
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".stage-undo-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const key = b.dataset.annoKey;
+      const list = [...(state.annotationsByMedia[key] || [])];
+      if (list.length === 0) return;
+      list.pop();
+      state.annotationsByMedia[key] = list;
+      redrawAdminAnnotationCanvases();
+      await pushAnnotationsToCloud();
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".stage-clear-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const key = b.dataset.annoKey;
+      state.annotationsByMedia[key] = [];
+      redrawAdminAnnotationCanvases();
+      await pushAnnotationsToCloud();
+      showToast("已清除此張影像的畫筆標註（考生端已同步清除）", "info");
+    });
+  });
+  els.reviewStageContainer.querySelectorAll(".btn-open-admin-anno-lightbox").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const img = q.images?.[Number(btn.dataset.midx)];
+      const src = getMediaDataUrl(img);
+      if (src) openImageLightbox(src, img.tag || "臨床影像", img.label, btn.dataset.annoKey);
+    });
+  });
+  els.reviewStageContainer.querySelectorAll("canvas.annotation-overlay[data-anno-key]").forEach((canvas) => {
+    const key = canvas.dataset.annoKey;
+    const imgEl = canvas.parentElement?.querySelector("img");
+    const doRedraw = () => renderStrokesToCanvas(canvas, state.annotationsByMedia[key] || []);
+    if (imgEl) {
+      if (imgEl.complete) setTimeout(doRedraw, 30);
+      else imgEl.addEventListener("load", doRedraw, { once: true });
+    }
+    const cleanup = attachInteractiveAnnotator(canvas, {
+      getStrokes: () => state.annotationsByMedia[key] || [],
+      getBrush: () => state.brush,
+      onChange: (nextStrokes) => {
+        state.annotationsByMedia[key] = sanitizeStrokeList(nextStrokes);
+        pushAnnotationsToCloud();
+      }
+    });
+    state.stageAnnotatorCleanups.push(cleanup);
   });
 
   document.getElementById("btn-save-inline-explanation")?.addEventListener("click", async (e) => {
@@ -2840,6 +3114,7 @@ function initLiveReviewUI() {
       state.reviewUI.revealAnswer = els.optReviewReveal ? els.optReviewReveal.checked : true;
       state.reviewUI.showStats = els.optReviewStats ? els.optReviewStats.checked : true;
       await pushLiveReviewToCloud();
+      await pushAnnotationsToCloud();
       renderLiveReviewAdminUI();
       showToast("📡 已開啟「測驗後同步解答」！現在您切換題目或公佈詳解時，所有考生的手機畫面將即時同步顯示。");
     } catch (err) {
@@ -2851,6 +3126,7 @@ function initLiveReviewUI() {
     try {
       state.reviewUI.active = false;
       await pushLiveReviewToCloud();
+      await pushAnnotationsToCloud();
       renderLiveReviewAdminUI();
       showToast("🔴 已關閉同步解答廣播。", "warning");
     } catch (err) {

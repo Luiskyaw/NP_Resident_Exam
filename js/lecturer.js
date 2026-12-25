@@ -683,6 +683,7 @@ async function pushLiveReviewToCloud() {
 }
 
 async function pushAnnotationsToCloud() {
+  if (state.exam?.status !== "ended") return;
   try {
     await setDoc(doc(state.db, ...COLLECTIONS.LIVE_ANNOTATIONS_DOC), {
       byMedia: state.annotationsByMedia || {},
@@ -690,6 +691,7 @@ async function pushAnnotationsToCloud() {
     });
   } catch (err) {
     console.warn("同步臨床影像畫筆筆跡失敗：", err);
+    showToast(`畫筆同步雲端失敗：${err.message}`, "danger");
   }
 }
 
@@ -711,10 +713,17 @@ async function hydrateMediaId(mediaId) {
 
 function redrawAllVisibleAnnotationCanvases() {
   els.reviewStageContainer?.querySelectorAll("canvas.annotation-overlay[data-anno-key]").forEach((canvas) => {
+    if (canvas.dataset.isDrawing === "1") return;
     const key = canvas.dataset.annoKey;
     renderStrokesToCanvas(canvas, state.annotationsByMedia[key] || []);
   });
-  if (state.lightboxMediaKey && els.modalLightbox && !els.modalLightbox.classList.contains("hidden")) {
+  if (
+    state.lightboxMediaKey &&
+    els.lightboxAnnoCanvas &&
+    els.lightboxAnnoCanvas.dataset.isDrawing !== "1" &&
+    els.modalLightbox &&
+    !els.modalLightbox.classList.contains("hidden")
+  ) {
     renderStrokesToCanvas(els.lightboxAnnoCanvas, state.annotationsByMedia[state.lightboxMediaKey] || []);
   }
 }
@@ -1154,6 +1163,7 @@ function initReviewControls() {
       state.reviewUI.revealAnswer = els.optReviewReveal ? els.optReviewReveal.checked : true;
       state.reviewUI.showStats = els.optReviewStats ? els.optReviewStats.checked : true;
       await pushLiveReviewToCloud();
+      await pushAnnotationsToCloud();
       renderLiveReviewStage();
       showToast("📡 已開啟「測驗後同步解答」！您切換題目或在影像上畫筆標註，全體考生畫面將即時同步顯示。");
     } catch (err) {
@@ -1165,6 +1175,7 @@ function initReviewControls() {
     try {
       state.reviewUI.active = false;
       await pushLiveReviewToCloud();
+      await pushAnnotationsToCloud();
       renderLiveReviewStage();
       showToast("🔴 已關閉同步解答廣播。", "warning");
     } catch (err) {
