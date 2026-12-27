@@ -35,7 +35,8 @@ import {
   computeQuestionStatistics,
   sanitizeQuestionImagesMeta,
   buildLiveReviewPayload,
-  buildMonthlyArchivePayload
+  buildMonthlyArchivePayload,
+  sortAndRankGradeEntries
 } from "./scoring.js";
 import { parseExamFilesWithGemini } from "./gemini-importer.js";
 import {
@@ -230,6 +231,7 @@ const els = {
   gradeStatAvg: document.getElementById("grade-stat-avg"),
   gradeStatMinmax: document.getElementById("grade-stat-minmax"),
   gradeStatPass: document.getElementById("grade-stat-pass"),
+  gradesSortSelect: document.getElementById("grades-sort-select"),
   btnRegradeAll: document.getElementById("btn-regrade-all"),
   btnExportExcel: document.getElementById("btn-export-excel"),
   gradesTableBody: document.getElementById("grades-table-body"),
@@ -3265,14 +3267,50 @@ function initRosterUI() {
 // =========================================================
 // TAB 5 UI：成績總表、詳細複核與 Excel 匯出
 // =========================================================
+function formatRankCellHtml(rank) {
+  if (rank === null || rank === undefined) return `<span style="color:var(--text-muted);">--</span>`;
+  if (rank === 1) return `<span class="badge badge-warning" style="background:#fef3c7; color:#b45309; border-color:#fcd34d;">🥇 第 1 名</span>`;
+  if (rank === 2) return `<span class="badge badge-neutral" style="background:#f1f5f9; color:#334155;">🥈 第 2 名</span>`;
+  if (rank === 3) return `<span class="badge badge-warning" style="background:#ffedd5; color:#9a3412; border-color:#fdba74;">🥉 第 3 名</span>`;
+  return `<strong>#${rank}</strong>`;
+}
+
+function buildRankedGradeRowModels() {
+  const roster = state.exam?.roster || [];
+  const rawEntries = roster.map((student, rosterIndex) => {
+    const sub = state.submissions[student.id];
+    const grade = state.grades[student.id];
+    const assignedIds = sub ? getAssignedQuestionIdsForStudent(student.id) : null;
+    const displayGrade =
+      grade ||
+      (sub && state.answerKey && Object.keys(state.answerKey.items || {}).length > 0
+        ? gradeFullSubmission(sub, state.answerKey, {}, assignedIds)
+        : null);
+    const hasScore = Boolean(displayGrade);
+    return {
+      student,
+      studentId: student.id,
+      sub,
+      grade,
+      displayGrade,
+      hasScore,
+      totalScore: hasScore ? Number(displayGrade.totalScore || 0) : null,
+      rosterIndex
+    };
+  });
+
+  const sortMode = els.gradesSortSelect?.value || "score_desc";
+  return sortAndRankGradeEntries(rawEntries, sortMode);
+}
+
 function renderGradesTable() {
   const roster = state.exam?.roster || [];
   const submittedGrades = [];
+  const rankedRows = buildRankedGradeRowModels();
 
-  const rowsHtml = roster
-    .map((student) => {
-      const sub = state.submissions[student.id];
-      const grade = state.grades[student.id];
+  const rowsHtml = rankedRows
+    .map((entry) => {
+      const { student, sub, grade, displayGrade, rank } = entry;
 
       if (sub?.status === "submitted" && grade) {
         submittedGrades.push(grade.totalScore);
@@ -3294,16 +3332,11 @@ function renderGradesTable() {
             ? `<span class="badge badge-success">0 次</span>`
             : "--";
 
-      const assignedIds = sub ? getAssignedQuestionIdsForStudent(student.id) : null;
-      const displayGrade =
-        grade ||
-        (sub && state.answerKey && Object.keys(state.answerKey.items || {}).length > 0
-          ? gradeFullSubmission(sub, state.answerKey, {}, assignedIds)
-          : null);
       const isProvisional = Boolean(sub && sub.status !== "submitted" && displayGrade);
 
       return `
         <tr class="${blurCount > 0 || isCurrentlyAway ? "row-alert" : ""}">
+          <td>${formatRankCellHtml(rank)}</td>
           <td><strong>${escapeHtml(student.id)}</strong></td>
           <td>${escapeHtml(student.name)}</td>
           <td>${displayGrade ? `${displayGrade.mcqScore} / ${displayGrade.mcqMax}（對 ${displayGrade.mcqCorrectCount}/${displayGrade.mcqTotalCount} 題）` : "--"}</td>
@@ -3326,7 +3359,7 @@ function renderGradesTable() {
     .join("");
 
   els.gradesTableBody.innerHTML =
-    rowsHtml || `<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">尚無學員名單</td></tr>`;
+    rowsHtml || `<tr><td colspan="9" style="text-align:center; color:var(--text-muted);">尚無學員名單</td></tr>`;
 
   els.gradeStatCount.textContent = `${submittedGrades.length} / ${roster.length}`;
   if (submittedGrades.length > 0) {
@@ -3496,6 +3529,8 @@ els.btnRegradeAll.addEventListener("click", async () => {
   showToast(`🔄 已完成重新自動批改（共 ${count} 份已交卷考卷，並保留手動複核分數）。`);
 });
 
+els.gradesSortSelect?.addEventListener("change", renderGradesTable);
+
 els.btnExportExcel.addEventListener("click", () => {
   const roster = state.exam?.roster || [];
   if (roster.length === 0) {
@@ -3503,18 +3538,18 @@ els.btnExportExcel.addEventListener("click", () => {
     return;
   }
 
-  const rows = roster.map((student) => {
-    const sub = state.submissions[student.id];
-    const grade = state.grades[student.id];
+  const rankedRows = buildRankedGradeRowModels();
+  const rows = rankedRows.map(({ student, sub, displayGrade, rank }) => {
     return {
+      排名: rank ?? "",
       員編或學號: student.id,
       姓名: student.name,
       授課老師: state.exam?.instructorName || "",
       交卷狀態: sub?.status === "submitted" ? "已交卷" : sub ? "作答中/未交" : "未到考",
-      選擇題得分: grade ? grade.mcqScore : "",
-      選擇題答對題數: grade ? `${grade.mcqCorrectCount}/${grade.mcqTotalCount}` : "",
-      問答題得分: grade ? grade.essayScore : "",
-      總分: grade ? grade.totalScore : "",
+      選擇題得分: displayGrade ? displayGrade.mcqScore : "",
+      選擇題答對題數: displayGrade ? `${displayGrade.mcqCorrectCount}/${displayGrade.mcqTotalCount}` : "",
+      問答題得分: displayGrade ? displayGrade.essayScore : "",
+      總分: displayGrade ? displayGrade.totalScore : "",
       離頁異常次數: sub ? Number(sub.blurCount || 0) : 0,
       離頁累計秒數: sub ? Number(sub.blurTotalSeconds || 0) : 0,
       交卷時間: sub?.submittedAt ? formatDateTime(sub.submittedAt) : ""
@@ -3939,7 +3974,16 @@ async function archiveCurrentExamToHistory() {
 
 function exportArchiveToExcel(arc) {
   if (!arc) return;
-  const gradeRows = (arc.grades || []).map((g) => ({
+  const rankedArchiveGrades = sortAndRankGradeEntries(
+    (arc.grades || []).map((g, idx) => ({
+      ...g,
+      hasScore: g.status !== "absent",
+      rosterIndex: idx
+    })),
+    "score_desc"
+  );
+  const gradeRows = rankedArchiveGrades.map((g) => ({
+    排名: g.rank ?? "",
     月份: arc.monthKey,
     教案名稱: arc.title,
     授課老師: arc.instructorName || "",
@@ -4006,10 +4050,15 @@ async function exportArchiveToPdf(arc) {
   await ensureQuestionImagesHydrated(arc.questions || []);
 
   const s = arc.summary || {};
-  const gradesRowsHtml = (arc.grades || [])
+  const rankedPdfGrades = sortAndRankGradeEntries(
+    (arc.grades || []).map((g, idx) => ({ ...g, hasScore: g.status !== "absent", rosterIndex: idx })),
+    "score_desc"
+  );
+  const gradesRowsHtml = rankedPdfGrades
     .map(
       (g) => `
       <tr>
+        <td><strong>${g.rank ?? "--"}</strong></td>
         <td><strong>${escapeHtml(g.studentId)}</strong></td>
         <td>${escapeHtml(g.studentName)}</td>
         <td>${g.status === "submitted" ? "已交卷" : g.status === "in_progress" ? "作答中" : "未到考"}</td>
@@ -4133,10 +4182,10 @@ async function exportArchiveToPdf(arc) {
       <div class="stat-card"><small>全卷平均答對率</small><strong>${s.overallAvgCorrectRate ?? 0}%（共 ${s.questionCount || 0} 題）</strong></div>
     </div>
 
-    <h2>一、全體學員成績總表</h2>
+    <h2>一、全體學員成績總表（依總分排名）</h2>
     <table>
-      <thead><tr><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
-      <tbody>${gradesRowsHtml || '<tr><td colspan="7" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
+      <thead><tr><th>排名</th><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
+      <tbody>${gradesRowsHtml || '<tr><td colspan="8" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
     </table>
 
     <h2>二、每題答對／答錯率統計總覽</h2>
@@ -4283,10 +4332,15 @@ async function renderArchiveDetailPanel(arc) {
   await ensureQuestionImagesHydrated(arc.questions || []);
 
   const s = arc.summary || {};
-  const gradeRows = (arc.grades || [])
+  const rankedDetailGrades = sortAndRankGradeEntries(
+    (arc.grades || []).map((g, idx) => ({ ...g, hasScore: g.status !== "absent", rosterIndex: idx })),
+    "score_desc"
+  );
+  const gradeRows = rankedDetailGrades
     .map(
       (g) => `
       <tr>
+        <td>${formatRankCellHtml(g.rank)}</td>
         <td><strong>${escapeHtml(g.studentId)}</strong></td>
         <td>${escapeHtml(g.studentName)}</td>
         <td>${g.status === "submitted" ? `<span class="badge badge-success">已交卷</span>` : `<span class="badge badge-neutral">未交卷</span>`}</td>
@@ -4387,11 +4441,11 @@ async function renderArchiveDetailPanel(arc) {
         </div>
       </div>
 
-      <h3 style="margin:8px 0 10px;">📊 一、學員成績總表</h3>
+      <h3 style="margin:8px 0 10px;">📊 一、學員成績總表（依總分排名）</h3>
       <div class="table-wrap" style="margin-bottom:22px;">
         <table class="data-table">
-          <thead><tr><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
-          <tbody>${gradeRows || '<tr><td colspan="7" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
+          <thead><tr><th>排名</th><th>員編／學號</th><th>姓名</th><th>狀態</th><th>選擇題</th><th>問答題</th><th>總分</th><th>交卷時間</th></tr></thead>
+          <tbody>${gradeRows || '<tr><td colspan="8" style="text-align:center;">無成績紀錄</td></tr>'}</tbody>
         </table>
       </div>
 

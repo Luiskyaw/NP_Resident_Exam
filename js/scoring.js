@@ -832,3 +832,70 @@ export function buildMonthlyArchivePayload({
     questionStats: archivedStats
   };
 }
+
+/**
+ * 為成績列表計算標準名次（同分並列，如 1, 2, 2, 4；未交卷或無成績者 rank 為 null）並依指定方式排序
+ * @param {Array<Object>} entries 每筆需含 { studentId, totalScore (number|null), hasScore (boolean), rosterIndex? }
+ * @param {"score_desc"|"score_asc"|"roster"|"id_asc"} sortMode
+ */
+export function sortAndRankGradeEntries(entries = [], sortMode = "score_desc") {
+  const list = (Array.isArray(entries) ? entries : []).map((item, idx) => ({
+    ...item,
+    _origIdx: Number.isFinite(Number(item.rosterIndex)) ? Number(item.rosterIndex) : idx
+  }));
+
+  // 先依總分由高到低計算每個人真實名次（不論目前檢視怎麼排，名次永遠對應高分→低分！）
+  const scored = list
+    .filter((item) => item.hasScore && Number.isFinite(Number(item.totalScore)))
+    .sort((a, b) => Number(b.totalScore) - Number(a.totalScore) || a._origIdx - b._origIdx);
+
+  const rankByOrigIdx = new Map();
+  let lastScore = null;
+  let currentRank = 0;
+  scored.forEach((item, i) => {
+    const sc = Number(item.totalScore);
+    if (lastScore === null || sc < lastScore) {
+      currentRank = i + 1;
+      lastScore = sc;
+    }
+    rankByOrigIdx.set(item._origIdx, currentRank);
+  });
+
+  const ranked = list.map((item) => ({
+    ...item,
+    rank: rankByOrigIdx.has(item._origIdx) ? rankByOrigIdx.get(item._origIdx) : null
+  }));
+
+  if (sortMode === "score_desc") {
+    ranked.sort((a, b) => {
+      const aHas = a.rank !== null;
+      const bHas = b.rank !== null;
+      if (aHas && !bHas) return -1;
+      if (!aHas && bHas) return 1;
+      if (aHas && bHas) {
+        const diff = Number(b.totalScore) - Number(a.totalScore);
+        if (diff !== 0) return diff;
+      }
+      return a._origIdx - b._origIdx;
+    });
+  } else if (sortMode === "score_asc") {
+    ranked.sort((a, b) => {
+      const aHas = a.rank !== null;
+      const bHas = b.rank !== null;
+      if (aHas && !bHas) return -1;
+      if (!aHas && bHas) return 1;
+      if (aHas && bHas) {
+        const diff = Number(a.totalScore) - Number(b.totalScore);
+        if (diff !== 0) return diff;
+      }
+      return a._origIdx - b._origIdx;
+    });
+  } else if (sortMode === "id_asc") {
+    ranked.sort((a, b) => String(a.studentId || "").localeCompare(String(b.studentId || ""), "en", { numeric: true }));
+  } else {
+    // "roster"
+    ranked.sort((a, b) => a._origIdx - b._origIdx);
+  }
+
+  return ranked;
+}

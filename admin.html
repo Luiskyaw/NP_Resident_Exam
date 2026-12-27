@@ -558,7 +558,13 @@
               <h2 class="card-title">全體成績總表（僅老師後台可見）</h2>
               <p class="card-subtitle">系統已自動比對選擇題答案與問答題關鍵字命中比例；可點「詳細與複核」查看作答並微調分數</p>
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="grades-sort-select" class="select" style="width:205px; padding:6px 10px; font-size:0.86rem;">
+                <option value="score_desc">🏆 排序：總分由高到低（排名）</option>
+                <option value="score_asc">📉 排序：總分由低到高</option>
+                <option value="roster">📋 排序：依原名單順序</option>
+                <option value="id_asc">🔢 排序：依員編／學號</option>
+              </select>
               <button type="button" id="btn-regrade-all" class="btn btn-secondary btn-sm">🔄 重新自動批改全部</button>
               <button type="button" id="btn-export-excel" class="btn btn-success btn-sm">📥 匯出 Excel 成績單</button>
             </div>
@@ -568,6 +574,7 @@
             <table class="data-table">
               <thead>
                 <tr>
+                  <th>排名</th>
                   <th>員編／學號</th>
                   <th>姓名</th>
                   <th>選擇題得分</th>
@@ -579,7 +586,7 @@
                 </tr>
               </thead>
               <tbody id="grades-table-body">
-                <tr><td colspan="8" style="text-align:center; color:var(--text-muted);">尚無成績資料</td></tr>
+                <tr><td colspan="9" style="text-align:center; color:var(--text-muted);">尚無成績資料</td></tr>
               </tbody>
             </table>
           </div>

@@ -16,7 +16,8 @@ import {
   computeQuestionStatistics,
   sanitizeQuestionImagesMeta,
   buildLiveReviewPayload,
-  buildMonthlyArchivePayload
+  buildMonthlyArchivePayload,
+  sortAndRankGradeEntries
 } from "../js/scoring.js";
 import {
   makeAnnotationKey,
@@ -363,4 +364,53 @@ test("buildMonthlyArchivePayload 正確封存當月題目、輕量影像參考�
   assert.equal("dataUrl" in arc.questions[0].images[0], false); // 確保已剝除大型 base64
   assert.equal(arc.questionStats[0].correctRate, 50);
   assert.equal(arc.grades.length, 2);
+});
+
+test("sortAndRankGradeEntries 正確計算同分並列名次並支援最高→最低／最低→最高／原名單排序", () => {
+  const entries = [
+    { studentId: "R101", totalScore: 84, hasScore: true },
+    { studentId: "R102", totalScore: 96, hasScore: true },
+    { studentId: "NP201", totalScore: 84, hasScore: true },
+    { studentId: "NP202", totalScore: null, hasScore: false },
+    { studentId: "R103", totalScore: 72, hasScore: true }
+  ];
+
+  // 最高分到最低分：R102(96, #1), R101(84, #2), NP201(84, #2), R103(72, #4), NP202(未考, null)
+  const desc = sortAndRankGradeEntries(entries, "score_desc");
+  assert.deepEqual(
+    desc.map((e) => [e.studentId, e.rank]),
+    [
+      ["R102", 1],
+      ["R101", 2],
+      ["NP201", 2],
+      ["R103", 4],
+      ["NP202", null]
+    ]
+  );
+
+  // 最低分到最高分：分數低排前面，但名次仍維持真實名次，未考一樣排最後
+  const asc = sortAndRankGradeEntries(entries, "score_asc");
+  assert.deepEqual(
+    asc.map((e) => [e.studentId, e.rank]),
+    [
+      ["R103", 4],
+      ["R101", 2],
+      ["NP201", 2],
+      ["R102", 1],
+      ["NP202", null]
+    ]
+  );
+
+  // 原名單順序：維持名單排列，但仍附上正確名次
+  const roster = sortAndRankGradeEntries(entries, "roster");
+  assert.deepEqual(
+    roster.map((e) => [e.studentId, e.rank]),
+    [
+      ["R101", 2],
+      ["R102", 1],
+      ["NP201", 2],
+      ["NP202", null],
+      ["R103", 4]
+    ]
+  );
 });

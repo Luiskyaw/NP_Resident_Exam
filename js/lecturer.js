@@ -23,7 +23,8 @@ import {
   gradeFullSubmission,
   selectQuestionsForStudent,
   computeQuestionStatistics,
-  buildLiveReviewPayload
+  buildLiveReviewPayload,
+  sortAndRankGradeEntries
 } from "./scoring.js";
 import {
   ANNOTATION_COLORS,
@@ -86,6 +87,7 @@ const els = {
   grStatAvg: document.getElementById("gr-stat-avg"),
   grStatMinmax: document.getElementById("gr-stat-minmax"),
   grStatPass: document.getElementById("gr-stat-pass"),
+  grSortSelect: document.getElementById("gr-sort-select"),
   btnGrExport: document.getElementById("btn-gr-export"),
   grTableBody: document.getElementById("gr-table-body"),
 
@@ -533,29 +535,54 @@ function renderAnalyticsTab() {
 // =========================================================
 // TAB 3: 測驗後成績總表
 // =========================================================
+function formatRankCellHtml(rank) {
+  if (rank === null || rank === undefined) return `<span style="color:var(--text-muted);">--</span>`;
+  if (rank === 1) return `<span class="badge badge-warning" style="background:#fef3c7; color:#b45309; border-color:#fcd34d;">🥇 第 1 名</span>`;
+  if (rank === 2) return `<span class="badge badge-neutral" style="background:#f1f5f9; color:#334155;">🥈 第 2 名</span>`;
+  if (rank === 3) return `<span class="badge badge-warning" style="background:#ffedd5; color:#9a3412; border-color:#fdba74;">🥉 第 3 名</span>`;
+  return `<strong>#${rank}</strong>`;
+}
+
+function buildLecturerRankedGrades() {
+  const roster = state.exam?.roster || [];
+  const raw = roster.map((student, rosterIndex) => {
+    const sub = state.submissions[student.id];
+    const grade = state.grades[student.id];
+    const isSubmitted = sub?.status === "submitted";
+    const assignedIds = isSubmitted ? getAssignedQuestionIdsForStudent(student.id) : null;
+    const finalGrade = isSubmitted
+      ? grade ||
+        (state.answerKey && Object.keys(state.answerKey.items || {}).length > 0
+          ? gradeFullSubmission(sub, state.answerKey, {}, assignedIds)
+          : null)
+      : null;
+
+    return {
+      student,
+      studentId: student.id,
+      sub,
+      isSubmitted,
+      finalGrade,
+      hasScore: Boolean(finalGrade),
+      totalScore: finalGrade ? Number(finalGrade.totalScore || 0) : null,
+      rosterIndex
+    };
+  });
+  return sortAndRankGradeEntries(raw, els.grSortSelect?.value || "score_desc");
+}
+
 function renderGradesTab() {
   const roster = state.exam?.roster || [];
   const submittedScores = [];
+  const ranked = buildLecturerRankedGrades();
 
-  const rowsHtml = roster
-    .map((student) => {
-      const sub = state.submissions[student.id];
-      const grade = state.grades[student.id];
-      const isSubmitted = sub?.status === "submitted";
-
-      const assignedIds = isSubmitted ? getAssignedQuestionIdsForStudent(student.id) : null;
-      const finalGrade =
-        isSubmitted
-          ? grade ||
-            (state.answerKey && Object.keys(state.answerKey.items || {}).length > 0
-              ? gradeFullSubmission(sub, state.answerKey, {}, assignedIds)
-              : null)
-          : null;
-
+  const rowsHtml = ranked
+    .map(({ student, sub, isSubmitted, finalGrade, rank }) => {
       if (finalGrade) submittedScores.push(Number(finalGrade.totalScore || 0));
 
       return `
         <tr>
+          <td>${formatRankCellHtml(rank)}</td>
           <td><strong>${escapeHtml(student.id)}</strong></td>
           <td>${escapeHtml(student.name)}</td>
           <td>${finalGrade ? `${finalGrade.mcqScore} / ${finalGrade.mcqMax}（對 ${finalGrade.mcqCorrectCount}/${finalGrade.mcqTotalCount}）` : "--"}</td>
@@ -574,7 +601,7 @@ function renderGradesTab() {
     .join("");
 
   els.grTableBody.innerHTML =
-    rowsHtml || `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">尚無學員名單</td></tr>`;
+    rowsHtml || `<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">尚無學員名單</td></tr>`;
 
   els.grStatCount.textContent = `${submittedScores.length} / ${roster.length}`;
   if (submittedScores.length > 0) {
@@ -604,24 +631,19 @@ function exportExcelRows(rows, sheetName, filePrefix) {
   }
 }
 
+els.grSortSelect?.addEventListener("change", renderGradesTab);
+
 els.btnGrExport?.addEventListener("click", () => {
-  const roster = state.exam?.roster || [];
-  const rows = roster.map((student) => {
-    const sub = state.submissions[student.id];
-    const grade = state.grades[student.id];
-    const assignedIds = sub ? getAssignedQuestionIdsForStudent(student.id) : null;
-    const g =
-      grade ||
-      (sub?.status === "submitted" && state.answerKey?.items
-        ? gradeFullSubmission(sub, state.answerKey, {}, assignedIds)
-        : null);
+  const ranked = buildLecturerRankedGrades();
+  const rows = ranked.map(({ student, sub, finalGrade, rank }) => {
     return {
+      排名: rank ?? "",
       員編或學號: student.id,
       姓名: student.name,
       交卷狀態: sub?.status === "submitted" ? "已交卷" : sub ? "作答中" : "未到考",
-      選擇題得分: g ? g.mcqScore : "",
-      問答題得分: g ? g.essayScore : "",
-      總分: g ? g.totalScore : "",
+      選擇題得分: finalGrade ? finalGrade.mcqScore : "",
+      問答題得分: finalGrade ? finalGrade.essayScore : "",
+      總分: finalGrade ? finalGrade.totalScore : "",
       交卷時間: sub?.submittedAt ? formatDateTime(sub.submittedAt) : ""
     };
   });
