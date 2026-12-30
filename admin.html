@@ -506,11 +506,55 @@
            TAB 4: 學員名單設定
       ==================================================== -->
       <div id="tab-roster" class="tab-panel hidden">
+        <!-- 手動單筆新增與即時名單管理 -->
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">應考學員名單管理（員編／學號 ＋ 姓名）</h2>
-              <p class="card-subtitle">可直接從 Excel 複製兩欄（員編／學號、姓名）貼入，每行一位住院醫師或專科護理師</p>
+              <h2 class="card-title">➕ 手動新增單筆學員（即時同步至雲端）</h2>
+              <p class="card-subtitle">輸入「員編／學號」與「姓名」按新增（或按 Enter），立即加入名單，免重新貼上整份名單</p>
+            </div>
+            <span id="roster-list-count-badge" class="badge badge-info">目前 0 位學員</span>
+          </div>
+
+          <form id="roster-add-form" class="row" style="align-items: flex-end; margin-bottom: 16px;">
+            <div class="form-group" style="flex: 1 1 180px; margin-bottom: 0;">
+              <label class="form-label" for="roster-add-id">員編／學號（英數字）</label>
+              <input id="roster-add-id" class="input" type="text" placeholder="例：R103 或 NP208" required />
+            </div>
+            <div class="form-group" style="flex: 1.5 1 220px; margin-bottom: 0;">
+              <label class="form-label" for="roster-add-name">學員姓名（可附職稱）</label>
+              <input id="roster-add-name" class="input" type="text" placeholder="例：王小明（R1住院醫師）" required />
+            </div>
+            <div style="flex: 0 0 auto;">
+              <button type="submit" id="btn-add-single-student" class="btn btn-primary">
+                ➕ 新增學員並儲存
+              </button>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 64px;">#</th>
+                  <th>員編／學號</th>
+                  <th>姓名</th>
+                  <th style="width: 110px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="roster-list-body">
+                <tr><td colspan="4" style="text-align:center; color:var(--text-muted);">目前尚無學員，請由上方手動新增或下方批次貼入</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Excel 批次貼入名單 -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">📋 批次貼入應考學員名單（Excel 兩欄複製貼上）</h2>
+              <p class="card-subtitle">可直接從 Excel 複製兩欄（員編／學號、姓名）一次貼入，每行一位住院醫師或專科護理師</p>
             </div>
             <button type="button" id="btn-fill-sample-roster" class="btn btn-secondary btn-sm">
               填入住院醫師／專師測試名單
@@ -519,12 +563,12 @@
 
           <div class="form-group">
             <label class="form-label" for="roster-textarea">名單內容（格式：<code>員編 姓名</code> 或 <code>員編,姓名</code>）</label>
-            <textarea id="roster-textarea" class="textarea" rows="14" placeholder="R101 王大明&#10;NP201 陳怡君&#10;..."></textarea>
+            <textarea id="roster-textarea" class="textarea" rows="10" placeholder="R101 王大明&#10;NP201 陳怡君&#10;..."></textarea>
             <div class="form-hint" id="roster-count-hint">已辨識 0 位學員</div>
           </div>
 
           <button type="button" id="btn-save-roster" class="btn btn-primary btn-lg">
-            💾 儲存學員名單
+            💾 儲存批次學員名單
           </button>
         </div>
       </div>

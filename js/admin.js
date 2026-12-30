@@ -221,6 +221,12 @@ const els = {
   reviewStageContainer: document.getElementById("review-stage-container"),
 
   // Tab 4: 名單
+  rosterAddForm: document.getElementById("roster-add-form"),
+  rosterAddId: document.getElementById("roster-add-id"),
+  rosterAddName: document.getElementById("roster-add-name"),
+  btnAddSingleStudent: document.getElementById("btn-add-single-student"),
+  rosterListCountBadge: document.getElementById("roster-list-count-badge"),
+  rosterListBody: document.getElementById("roster-list-body"),
   rosterTextarea: document.getElementById("roster-textarea"),
   rosterCountHint: document.getElementById("roster-count-hint"),
   btnFillSampleRoster: document.getElementById("btn-fill-sample-roster"),
@@ -1084,6 +1090,7 @@ function syncExamControlsUI() {
       els.rosterTextarea.value = exam.roster.map((s) => `${s.id} ${s.name}`).join("\n");
       els.rosterCountHint.textContent = `已辨識 ${exam.roster.length} 位學員`;
     }
+    renderRosterTableUI(Array.isArray(exam.roster) ? exam.roster : []);
 
     applyAdminHeaderBranding({
       systemTitle: exam.systemTitle || DEFAULT_SYSTEM_TITLE,
@@ -3222,9 +3229,99 @@ function initLiveReviewUI() {
 }
 
 // =========================================================
-// TAB 4 UI：學員名單管理
+// TAB 4 UI：學員名單管理（手動單筆新增／移除 ＋ Excel 批次貼上）
 // =========================================================
+function renderRosterTableUI(roster = []) {
+  if (!els.rosterListBody) return;
+  const list = Array.isArray(roster) ? roster : [];
+  if (els.rosterListCountBadge) {
+    els.rosterListCountBadge.textContent = `目前 ${list.length} 位學員`;
+  }
+  if (list.length === 0) {
+    els.rosterListBody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--text-muted);">目前尚無學員，請由上方手動新增或下方批次貼入</td></tr>`;
+    return;
+  }
+
+  els.rosterListBody.innerHTML = list
+    .map(
+      (s, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${escapeHtml(s.id)}</strong></td>
+        <td>${escapeHtml(s.name)}</td>
+        <td>
+          <button type="button" class="btn btn-danger btn-sm btn-remove-roster-item" data-sid="${escapeHtml(s.id)}">🗑️ 移除</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  els.rosterListBody.querySelectorAll(".btn-remove-roster-item").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = btn.dataset.sid;
+      const current = Array.isArray(state.exam?.roster) ? state.exam.roster : parseRosterText(els.rosterTextarea.value);
+      const target = current.find((x) => x.id === sid);
+      if (!target) return;
+      if (!confirm(`確定要從應考名單中移除「${target.id} ${target.name}」嗎？`)) return;
+      const nextRoster = current.filter((x) => x.id !== sid);
+      try {
+        await saveExamMetaPatch({ roster: nextRoster });
+        els.rosterTextarea.value = nextRoster.map((s) => `${s.id} ${s.name}`).join("\n");
+        els.rosterCountHint.textContent = `已辨識 ${nextRoster.length} 位學員`;
+        renderRosterTableUI(nextRoster);
+        showToast(`已移除學員「${target.id} ${target.name}」並同步雲端。`, "warning");
+      } catch (err) {
+        showToast(`移除失敗：${err.message}`, "danger");
+      }
+    });
+  });
+}
+
 function initRosterUI() {
+  els.rosterAddForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawId = (els.rosterAddId?.value || "").trim();
+    const cleanId = rawId.replace(/[^A-Za-z0-9_\-]/g, "");
+    const name = (els.rosterAddName?.value || "").trim();
+
+    if (!cleanId) {
+      alert("員編／學號請輸入英文字母或數字（例如 R101、NP205、113001）。");
+      els.rosterAddId?.focus();
+      return;
+    }
+    if (!name) {
+      alert("請輸入學員姓名。");
+      els.rosterAddName?.focus();
+      return;
+    }
+
+    const current = Array.isArray(state.exam?.roster) ? [...state.exam.roster] : parseRosterText(els.rosterTextarea.value);
+    const existingIdx = current.findIndex((x) => x.id === cleanId);
+    if (existingIdx >= 0) {
+      const overwrite = confirm(`員編／學號「${cleanId}」已存在（原姓名：${current[existingIdx].name}），是否更新為「${name}」？`);
+      if (!overwrite) return;
+      current[existingIdx] = { id: cleanId, name };
+    } else {
+      current.push({ id: cleanId, name });
+    }
+
+    els.btnAddSingleStudent.disabled = true;
+    try {
+      await saveExamMetaPatch({ roster: current });
+      els.rosterTextarea.value = current.map((s) => `${s.id} ${s.name}`).join("\n");
+      els.rosterCountHint.textContent = `已辨識 ${current.length} 位學員`;
+      renderRosterTableUI(current);
+      els.rosterAddId.value = "";
+      els.rosterAddName.value = "";
+      els.rosterAddId.focus();
+      showToast(`✅ 已新增學員「${cleanId} ${name}」並立即同步雲端（目前共 ${current.length} 位）！`);
+    } catch (err) {
+      showToast(`新增學員失敗：${err.message}`, "danger");
+    } finally {
+      els.btnAddSingleStudent.disabled = false;
+    }
+  });
+
   els.rosterTextarea.addEventListener("input", () => {
     const parsed = parseRosterText(els.rosterTextarea.value);
     els.rosterCountHint.textContent = `已辨識 ${parsed.length} 位學員`;
@@ -3257,6 +3354,7 @@ function initRosterUI() {
     }
     try {
       await saveExamMetaPatch({ roster });
+      renderRosterTableUI(roster);
       showToast(`已成功儲存 ${roster.length} 位應考學員名單！`);
     } catch (err) {
       showToast(`儲存名單失敗：${err.message}`, "danger");
