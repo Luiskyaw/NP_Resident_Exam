@@ -17,7 +17,8 @@ import {
   sanitizeQuestionImagesMeta,
   buildLiveReviewPayload,
   buildMonthlyArchivePayload,
-  sortAndRankGradeEntries
+  sortAndRankGradeEntries,
+  verifyStudentCheckin
 } from "../js/scoring.js";
 import {
   makeAnnotationKey,
@@ -413,4 +414,25 @@ test("sortAndRankGradeEntries 正確計算同分並列名次並支援最高→�
       ["R103", 4]
     ]
   );
+});
+
+test("verifyStudentCheckin 驗證員工編號作為登入密碼（不分大小寫、防誤登他人帳號）", () => {
+  const roster = [
+    { id: "R101", name: "王大明" },
+    { id: "NP201", name: "陳怡君" }
+  ];
+
+  // 正確（含小寫與前後空白）
+  const okRes = verifyStudentCheckin(roster, "R101", " r101 ");
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.student.name, "王大明");
+
+  // 選了別人的名字但輸自己的員工編號 -> 必須擋下！
+  const wrongRes = verifyStudentCheckin(roster, "NP201", "R101");
+  assert.equal(wrongRes.ok, false);
+  assert.equal(wrongRes.student, null);
+
+  // 未輸入員工編號 -> 必須擋下
+  const emptyRes = verifyStudentCheckin(roster, "R101", "   ");
+  assert.equal(emptyRes.ok, false);
 });

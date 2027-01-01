@@ -1184,7 +1184,7 @@ function renderProctoringTable() {
           <td>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               ${sub ? `<button type="button" class="btn btn-secondary btn-sm btn-view-detail" data-sid="${escapeHtml(student.id)}">檢視明細</button>` : ""}
-              ${sub ? `<button type="button" class="btn btn-danger btn-sm btn-unlock-device" data-sid="${escapeHtml(student.id)}" title="刪除該員裝置鎖定紀錄，讓學員可用新裝置重新登入">解除鎖定</button>` : ""}
+              ${sub ? `<button type="button" class="btn btn-danger btn-sm btn-unlock-device" data-sid="${escapeHtml(student.id)}" data-sname="${escapeHtml(student.name)}" title="強制登出該員目前裝置連線並解除鎖定，讓真人學員於考試期間可立即重新登入">🔄 強制登出／重登</button>` : ""}
             </div>
           </td>
         </tr>
@@ -1205,8 +1205,10 @@ function renderProctoringTable() {
   els.proctorTableBody.querySelectorAll(".btn-unlock-device").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const sid = btn.dataset.sid;
+      const sname = btn.dataset.sname || "";
+      const label = sname ? `${sid} ${sname}` : sid;
       const ok = confirm(
-        `確定要解除「${sid}」的裝置鎖定嗎？\n\n注意：這會清除該員目前的連線與作答暫存（若要讓學員換手機重考才需使用）。`
+        `確定要強制登出「${label}」目前的裝置連線嗎？\n\n執行後：\n1. 原先登入的手機／瀏覽器會立即被踢回報到畫面。\n2. 該學員的裝置鎖定與作答暫存將重設，真人學員可於考試期間立即重新輸入員工編號登入作答。`
       );
       if (!ok) return;
       try {
@@ -1217,9 +1219,9 @@ function renderProctoringTable() {
         } catch {
           // ignore
         }
-        showToast(`已解除 ${sid} 的裝置鎖定，該員可重新掃碼登入。`, "warning");
+        showToast(`已強制登出「${label}」，原裝置已踢出，該員現在可立即重新登入！`, "warning");
       } catch (err) {
-        showToast(`解除鎖定失敗：${err.message}`, "danger");
+        showToast(`強制登出失敗：${err.message}`, "danger");
       }
     });
   });

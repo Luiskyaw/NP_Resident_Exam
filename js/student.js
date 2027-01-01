@@ -19,7 +19,7 @@ import {
   onSnapshot,
   serverTimestamp
 } from "./firebase-client.js";
-import { selectQuestionsForStudent, gradeEssayQuestion } from "./scoring.js";
+import { selectQuestionsForStudent, gradeEssayQuestion, verifyStudentCheckin } from "./scoring.js";
 import { makeAnnotationKey, renderStrokesToCanvas } from "./annotation-canvas.js";
 
 const STORAGE_KEY_STUDENT_ID = "np_resident_exam_student_id";
@@ -64,6 +64,7 @@ const els = {
   checkinError: document.getElementById("checkin-error"),
   checkinForm: document.getElementById("checkin-form"),
   studentSelect: document.getElementById("student-select"),
+  studentIdVerify: document.getElementById("student-id-verify"),
   btnCheckin: document.getElementById("btn-checkin"),
   waitingStudentLabel: document.getElementById("waiting-student-label"),
   waitingExamMeta: document.getElementById("waiting-exam-meta"),
@@ -152,6 +153,7 @@ const state = {
   awayStartedAt: null,
   leaveDebounceTimer: null,
   hasLoggedCurrentLeave: false,
+  lastUserInteractionAt: 0,
   clockOffsetMs: 0,
   clockCalibrated: false,
   blurCount: 0,
@@ -240,8 +242,8 @@ function applyExamHeaderBranding(exam) {
   }
   if (els.checkinInstructorSubtitle) {
     els.checkinInstructorSubtitle.textContent = instructor
-      ? `👨‍⚕️ 授課／出題老師：${instructor} ｜ 請選擇您的員編／學號與姓名完成入場報到`
-      : "請先選擇您的員編／學號與姓名完成入場報到";
+      ? `👨‍⚕️ 授課／出題老師：${instructor} ｜ 請選擇您的姓名並輸入員工編號／學號完成報到`
+      : "請選擇您的姓名並輸入個人員工編號／學號完成報到";
   }
 }
 
@@ -435,12 +437,38 @@ function initLightboxEvents() {
   window.addEventListener("resize", redrawStudentAnnotationCanvases);
 }
 
+function isTouchOrIOSDevice() {
+  const ua = navigator.userAgent || "";
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1);
+  const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isCoarsePointer =
+    typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  return isIOS || isMobileUA || isCoarsePointer;
+}
+
 // =========================================================
 // 防作弊偵測（切窗 / 切分頁 / 禁用複製右鍵）
 // =========================================================
 function attachAntiCheatListeners() {
   if (state.antiCheatAttached) return;
   state.antiCheatAttached = true;
+
+  const isMobileOrTouch = isTouchOrIOSDevice();
+
+  // 記錄頁內互動時間；若在頁內點擊選項或跳題，取消尚未落盤的暫態 blur 計時器，避免誤判離頁
+  const markInPageInteraction = () => {
+    state.lastUserInteractionAt = Date.now();
+    if (!document.hidden && !state.hasLoggedCurrentLeave && state.leaveDebounceTimer) {
+      clearTimeout(state.leaveDebounceTimer);
+      state.leaveDebounceTimer = null;
+      state.awayStartedAt = null;
+    }
+  };
+  document.addEventListener("pointerdown", markInPageInteraction, { capture: true, passive: true });
+  document.addEventListener("touchstart", markInPageInteraction, { capture: true, passive: true });
+  document.addEventListener("keydown", markInPageInteraction, { capture: true, passive: true });
 
   document.addEventListener("contextmenu", (e) => {
     if (isActivelyTakingExam()) e.preventDefault();
@@ -514,10 +542,14 @@ function attachAntiCheatListeners() {
     } else if (!state.leaveDebounceTimer) {
       state.leaveDebounceTimer = setTimeout(() => {
         state.leaveDebounceTimer = null;
-        if (state.awayStartedAt !== null && isActivelyTakingExam()) {
-          commitLeaveToCloud();
+        if (state.awayStartedAt === null || !isActivelyTakingExam()) return;
+        // 僅在真的失去焦點或分頁隱藏時才計為離頁，避免頁內點擊 radio/button 造成誤判
+        if (!document.hidden && typeof document.hasFocus === "function" && document.hasFocus()) {
+          state.awayStartedAt = null;
+          return;
         }
-      }, 350);
+        commitLeaveToCloud();
+      }, 800);
     }
   };
 
@@ -538,7 +570,7 @@ function attachAntiCheatListeners() {
     state.awayStartedAt = null;
     state.hasLoggedCurrentLeave = false;
 
-    if (!alreadyLogged && elapsedMs < 500) return;
+    if (!alreadyLogged && elapsedMs < 800) return;
 
     const seconds = Math.trunc(Math.max(1, Math.round(elapsedMs / 1000)));
     finalizeBlurReturn(seconds, alreadyLogged);
@@ -558,6 +590,10 @@ function attachAntiCheatListeners() {
   });
 
   window.addEventListener("blur", () => {
+    // iPhone / iPad Safari 與手機瀏覽器點擊題號、選項 radio 或鍵盤收合時會誤觸 window.blur
+    // 手機切 App、切分頁或回主畫面皆會確實觸發 visibilitychange / pagehide，因此手機端略過純 blur 事件
+    if (isMobileOrTouch || document.hidden) return;
+    if (Date.now() - state.lastUserInteractionAt < 400) return;
     handleLeave(false);
   });
 
@@ -1463,15 +1499,16 @@ function showFinishedView() {
 // =========================================================
 function populateRosterDropdown(roster = []) {
   const prevValue = els.studentSelect.value;
+  // 僅顯示學員姓名，隱藏員工編號／學號，防止他人直接偷看並誤登
   els.studentSelect.innerHTML =
-    '<option value="">-- 請點此選擇您的員編／學號與姓名 --</option>' +
+    '<option value="">-- 請點此選擇您的姓名 --</option>' +
     roster
-      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} - ${escapeHtml(s.name)}</option>`)
+      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`)
       .join("");
   if (prevValue) els.studentSelect.value = prevValue;
 }
 
-function resetLocalStudentSession() {
+function resetLocalStudentSession(noticeMsg = "") {
   stopCountdownTimer();
   stopResultListener();
   if (state.saveTimeout) clearTimeout(state.saveTimeout);
@@ -1498,8 +1535,13 @@ function resetLocalStudentSession() {
   els.btnConfirmSubmit.textContent = "確定交卷";
   els.modalSubmitConfirm.classList.add("hidden");
   els.modalBlurWarning.classList.add("hidden");
+  if (els.studentIdVerify) els.studentIdVerify.value = "";
+  if (els.topbarStudentInfo) els.topbarStudentInfo.textContent = "臨床教案線上測驗系統";
   hideSubmitError();
   localStorage.removeItem(STORAGE_KEY_STUDENT_ID);
+  if (noticeMsg) {
+    showCheckinError(noticeMsg);
+  }
 }
 
 function subscribeOwnSubmission(studentId) {
@@ -1509,7 +1551,10 @@ function subscribeOwnSubmission(studentId) {
     subRef,
     (snap) => {
       if (!snap.exists()) {
-        resetLocalStudentSession();
+        const wasLoggedIn = Boolean(state.submission || state.studentId);
+        resetLocalStudentSession(
+          wasLoggedIn ? "您的登入狀態已被老師強制登出／重設，請重新驗證員工編號並入場。" : ""
+        );
         evaluateCurrentScreen();
         return;
       }
@@ -1539,7 +1584,7 @@ function subscribeOwnSubmission(studentId) {
     (err) => {
       console.warn("無法監聽個人作答狀態：", err);
       if (err?.code === "permission-denied" && state.submission) {
-        resetLocalStudentSession();
+        resetLocalStudentSession("您的登入狀態已被老師強制登出／重設，請重新驗證員工編號並入場。");
         evaluateCurrentScreen();
       }
     }
@@ -1645,20 +1690,23 @@ els.checkinForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   hideCheckinError();
   const chosenId = els.studentSelect.value;
-  if (!chosenId) {
-    showCheckinError("請先選擇您的員編／學號與姓名。");
+  const enteredId = els.studentIdVerify ? els.studentIdVerify.value : "";
+  const roster = state.exam?.roster || [];
+  const check = verifyStudentCheckin(roster, chosenId, enteredId);
+
+  if (!check.ok) {
+    showCheckinError(check.error);
+    if (chosenId && els.studentIdVerify) {
+      els.studentIdVerify.focus();
+      els.studentIdVerify.select();
+    }
     return;
   }
 
-  const roster = state.exam?.roster || [];
-  const matched = roster.find((s) => s.id === chosenId);
-  if (!matched) {
-    showCheckinError("找不到該名單資料，請重新整理頁面。");
-    return;
-  }
+  const matched = check.student;
 
   els.btnCheckin.disabled = true;
-  els.btnCheckin.textContent = "正在報到中...";
+  els.btnCheckin.textContent = "正在驗證報到中...";
 
   try {
     const subRef = doc(state.db, COLLECTIONS.SUBMISSIONS, matched.id);
@@ -1700,13 +1748,13 @@ els.checkinForm.addEventListener("submit", async (e) => {
   } catch (err) {
     console.error("報到失敗：", err);
     if (err?.code === "permission-denied") {
-      showCheckinError("此員編／學號已由其他裝置登入作答（或測驗已結束）。若需更換手機，請通知老師在後台解除裝置鎖定。");
+      showCheckinError("此員工編號／學號已由其他裝置登入作答（或測驗已結束）。若遭他人誤登或需更換手機，請通知老師於後台點擊「🔄 強制登出／重登」即可立即重新登入。");
     } else {
       showCheckinError(`報到失敗：${err.message}`);
     }
   } finally {
     els.btnCheckin.disabled = false;
-    els.btnCheckin.textContent = "確認身分並進入考場";
+    els.btnCheckin.textContent = "驗證身分並進入考場";
   }
 });
 

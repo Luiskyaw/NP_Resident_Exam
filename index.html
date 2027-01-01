@@ -68,7 +68,7 @@
       <div class="card-header">
         <div>
           <h2 class="card-title" id="checkin-exam-title">住院醫師／專科護理師教案測驗</h2>
-          <p class="card-subtitle" id="checkin-instructor-subtitle">請先選擇您的員編／學號與姓名完成入場報到</p>
+          <p class="card-subtitle" id="checkin-instructor-subtitle">請選擇您的姓名並輸入個人員工編號／學號完成報到</p>
         </div>
         <span class="badge badge-info" id="checkin-duration-badge">限時 50 分鐘</span>
       </div>
@@ -78,6 +78,7 @@
       <div class="alert alert-warning">
         <strong>📋 測驗須知與防作弊提醒：</strong>
         <ul style="margin: 6px 0 0 18px; padding: 0;">
+          <li>登入時需選擇<strong>本人姓名</strong>並輸入<strong>個人員工編號／學號</strong>作為驗證密碼，防止他人誤登；若遇異常鎖定可請老師於後台強制登出重登。</li>
           <li>建議先開啟手機<strong>「勿擾模式」</strong>，避免值班訊息或通知干擾作答。</li>
           <li>題目若附有 <strong>EKG 心電圖、CXR 胸部 X 光或臨床照片</strong>，可直接點擊圖片<strong>放大至 300% 判讀細節</strong>（放大圖片不會觸發離頁警告）。</li>
           <li>測驗期間<strong>請勿切換分頁、跳出瀏覽器或縮小畫面</strong>，系統會即時記錄離頁次數與秒數並通報老師控制台。</li>
@@ -87,14 +88,29 @@
 
       <form id="checkin-form">
         <div class="form-group">
-          <label class="form-label" for="student-select">請選擇員編／學號與姓名</label>
+          <label class="form-label" for="student-select">步驟 1：請選擇您的姓名</label>
           <select id="student-select" class="select" required>
-            <option value="">-- 請點此選擇您的員編／學號與姓名 --</option>
+            <option value="">-- 請點此選擇您的姓名 --</option>
           </select>
         </div>
 
+        <div class="form-group">
+          <label class="form-label" for="student-id-verify">步驟 2：請輸入您的員工編號／學號（登入驗證密碼）</label>
+          <input
+            type="text"
+            id="student-id-verify"
+            class="input"
+            placeholder="請輸入本人之員工編號／學號（不分大小寫）"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            required
+          />
+          <p class="hint">下拉選單已隱藏員工編號，僅輸入與本人姓名相符之員工編號／學號方可進入考場。</p>
+        </div>
+
         <button type="submit" id="btn-checkin" class="btn btn-primary btn-lg btn-block">
-          確認身分並進入考場
+          驗證身分並進入考場
         </button>
       </form>
     </section>

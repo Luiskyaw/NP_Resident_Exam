@@ -899,3 +899,30 @@ export function sortAndRankGradeEntries(entries = [], sortMode = "score_desc") {
 
   return ranked;
 }
+
+/**
+ * 驗證考生報到身分：比對所選名單項目與考生自行輸入的「員工編號／學號」（不分大小寫、忽略空白與符號）
+ * @param {Array<{id: string, name: string}>} roster
+ * @param {string} selectedId 下拉選單選取的學員 ID
+ * @param {string} enteredId 考生手動輸入的員工編號／學號
+ */
+export function verifyStudentCheckin(roster = [], selectedId = "", enteredId = "") {
+  const list = Array.isArray(roster) ? roster : [];
+  const target = list.find((s) => s && s.id === selectedId);
+  if (!target) {
+    return { ok: false, error: "請先從下拉選單選擇您的姓名。", student: null };
+  }
+  const cleanEntered = String(enteredId || "").trim().replace(/[^A-Za-z0-9_\-]/g, "").toLowerCase();
+  const cleanTarget = String(target.id || "").trim().replace(/[^A-Za-z0-9_\-]/g, "").toLowerCase();
+  if (!cleanEntered) {
+    return { ok: false, error: "請輸入您的員工編號／學號作為登入驗證密碼。", student: null };
+  }
+  if (cleanEntered !== cleanTarget) {
+    return {
+      ok: false,
+      error: "員工編號／學號與所選姓名不符！請確認您選擇了自己的姓名，並輸入正確的本人員工編號。",
+      student: null
+    };
+  }
+  return { ok: true, error: "", student: target };
+}
